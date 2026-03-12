@@ -1,0 +1,761 @@
+"""
+shevam/tui.py — Futuristic minimal Textual TUI
+Aesthetic: deep-space terminal · phosphor-green on black · mono precision
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Container, Horizontal, Vertical, ScrollableContainer
+from textual.widgets import (
+    Button, DataTable, Footer, Header, Input,
+    Label, Select, Static, ContentSwitcher,
+)
+from textual.screen import ModalScreen
+from textual import on
+from rich.text import Text
+
+from .manager import (
+    ProjectManager, ProjectExistsError,
+    ProjectNotFoundError, ProjectFileNotFoundError,
+)
+from .models import Project, PROJECT_STATUSES, PROJECT_TYPES
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CSS — Phosphor-green / deep-space theme
+# ─────────────────────────────────────────────────────────────────────────────
+
+THEME_CSS = """
+/* ── Base ── */
+Screen {
+    background: #020408;
+    color: #a0ffb0;
+}
+
+/* ── Header / Footer ── */
+Header {
+    background: #020408;
+    color: #00ff88;
+    border-bottom: solid #0a3020;
+    text-style: bold;
+}
+Footer {
+    background: #020408;
+    border-top: solid #0a3020;
+    color: #1a5030;
+}
+Footer .footer--key {
+    color: #00ff88;
+    background: #030d07;
+}
+
+/* ── Nav rail ── */
+#nav {
+    width: 18;
+    background: #030d07;
+    border-right: solid #0a3020;
+    padding: 1 0;
+    height: 100%;
+}
+#nav-brand {
+    text-align: center;
+    color: #00ff88;
+    text-style: bold;
+    padding: 0 1;
+    margin-bottom: 1;
+    border-bottom: solid #0a3020;
+    height: 3;
+    content-align: center middle;
+}
+.nav-btn {
+    background: transparent;
+    border: none;
+    color: #2a8050;
+    width: 100%;
+    height: 2;
+    text-align: left;
+    padding: 0 2;
+}
+.nav-btn:hover {
+    background: #030d07;
+    color: #00ff88;
+}
+.nav-btn.active-nav {
+    color: #00ff88;
+    background: #041a0c;
+    border-left: solid #00ff88;
+    padding-left: 1;
+}
+.nav-spacer { height: 1; }
+.nav-danger {
+    color: #502020;
+}
+.nav-danger:hover { color: #ff4040; }
+
+/* ── Content area ── */
+#content {
+    padding: 0;
+}
+
+/* ── Dashboard ── */
+#dash-header {
+    height: 4;
+    background: #020408;
+    border-bottom: solid #041a0c;
+    padding: 0 2;
+    content-align: left middle;
+}
+#dash-greeting {
+    color: #00ff88;
+    text-style: bold;
+}
+#dash-sub {
+    color: #1a5030;
+}
+#dash-stats-row {
+    height: 5;
+    background: #020408;
+    border-bottom: solid #041a0c;
+    padding: 0 2;
+}
+.stat-card {
+    width: 1fr;
+    height: 100%;
+    border-right: solid #041a0c;
+    padding: 0 2;
+    content-align: left middle;
+}
+.stat-value {
+    color: #00ff88;
+    text-style: bold;
+}
+.stat-label {
+    color: #1a5030;
+}
+#recent-title {
+    color: #1a5030;
+    padding: 1 2 0 2;
+    height: 2;
+}
+#recent-table {
+    margin: 0 2;
+    height: 1fr;
+}
+
+/* ── Projects view ── */
+#projects-toolbar {
+    height: 3;
+    background: #020408;
+    border-bottom: solid #041a0c;
+    padding: 0 1;
+    align: left middle;
+}
+#projects-toolbar Button {
+    height: 2;
+    background: #030d07;
+    border: solid #0a3020;
+    color: #2a8050;
+    margin-right: 1;
+}
+#projects-toolbar Button:hover {
+    color: #00ff88;
+    border: solid #00ff88;
+}
+#projects-toolbar .btn-danger:hover {
+    color: #ff4040;
+    border: solid #ff4040;
+}
+#projects-table {
+    margin: 0;
+    height: 1fr;
+}
+#detail-pane {
+    height: 12;
+    background: #030d07;
+    border-top: solid #0a3020;
+    padding: 1 2;
+    overflow-y: auto;
+}
+
+/* ── DataTable ── */
+DataTable {
+    background: #020408;
+    color: #4a9060;
+}
+DataTable > .datatable--header {
+    background: #030d07;
+    color: #00ff88;
+    text-style: bold;
+}
+DataTable > .datatable--cursor {
+    background: #041a0c;
+    color: #00ff88;
+}
+DataTable > .datatable--hover {
+    background: #030d07;
+}
+
+/* ── Modal base ── */
+ModalScreen {
+    align: center middle;
+    background: rgba(2,4,8,0.85);
+}
+
+/* ── Confirm modal ── */
+ConfirmModal > Container {
+    width: 52;
+    height: auto;
+    border: solid #ff4040;
+    background: #0a0404;
+    padding: 1 2;
+}
+ConfirmModal Label {
+    width: 100%;
+    text-align: center;
+    color: #ff8080;
+    margin-bottom: 1;
+}
+ConfirmModal Horizontal { height: auto; align: center middle; }
+ConfirmModal Button { margin: 0 1; }
+
+/* ── Form modal ── */
+ProjectFormScreen > Vertical {
+    width: 68;
+    height: auto;
+    max-height: 92%;
+    border: solid #00ff88;
+    background: #020a05;
+    padding: 1 2;
+}
+.form-title {
+    color: #00ff88;
+    text-style: bold;
+    border-bottom: solid #0a3020;
+    padding-bottom: 1;
+    margin-bottom: 1;
+    height: 3;
+    content-align: left middle;
+}
+.field-label {
+    color: #1a5030;
+    height: 1;
+    margin-top: 1;
+}
+Input {
+    background: #030d07;
+    border: solid #0a3020;
+    color: #a0ffb0;
+}
+Input:focus {
+    border: solid #00ff88;
+    color: #00ff88;
+}
+Select {
+    background: #030d07;
+    border: solid #0a3020;
+    color: #a0ffb0;
+}
+Select:focus { border: solid #00ff88; }
+.btn-row {
+    margin-top: 2;
+    align: right middle;
+    height: 3;
+}
+.btn-row Button { margin-left: 1; }
+Button.primary-btn {
+    background: #041a0c;
+    border: solid #00ff88;
+    color: #00ff88;
+}
+Button.cancel-btn {
+    background: #030d07;
+    border: solid #0a3020;
+    color: #2a8050;
+}
+
+/* ── Add-from-dir modal ── */
+AddFromDirScreen > Vertical {
+    width: 60;
+    height: auto;
+    border: solid #00ff88;
+    background: #020a05;
+    padding: 2;
+}
+
+/* ── Status bar ── */
+#statusbar {
+    dock: bottom;
+    height: 1;
+    background: #030d07;
+    color: #1a5030;
+    padding: 0 2;
+    border-top: solid #041a0c;
+}
+"""
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Confirm Modal
+# ─────────────────────────────────────────────────────────────────────────────
+
+class ConfirmModal(ModalScreen[bool]):
+    def __init__(self, message: str) -> None:
+        super().__init__()
+        self.message = message
+
+    def compose(self) -> ComposeResult:
+        with Container():
+            yield Label(f"⚠  {self.message}")
+            with Horizontal():
+                yield Button("[ CONFIRM ]", id="yes", classes="primary-btn")
+                yield Button("[ CANCEL ]",  id="no",  classes="cancel-btn")
+
+    @on(Button.Pressed, "#yes")
+    def yes(self) -> None: self.dismiss(True)
+    @on(Button.Pressed, "#no")
+    def no(self)  -> None: self.dismiss(False)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Add-from-dir Modal
+# ─────────────────────────────────────────────────────────────────────────────
+
+class AddFromDirScreen(ModalScreen[str | None]):
+    """Ask user for a directory path to load project.json from."""
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Label("◈  REGISTER FROM DIRECTORY", classes="form-title")
+            yield Label("Directory containing project.json", classes="field-label")
+            yield Input(placeholder="~/projects/my-app  or  .", id="dir_input")
+            yield Label("[dim]The project.json written by `init` will be read and saved to the database.[/dim]",
+                        classes="field-label")
+            with Horizontal(classes="btn-row"):
+                yield Button("[ REGISTER ]", id="btn_ok",     classes="primary-btn")
+                yield Button("[ CANCEL ]",   id="btn_cancel", classes="cancel-btn")
+
+    @on(Button.Pressed, "#btn_ok")
+    def ok(self) -> None:
+        val = self.query_one("#dir_input", Input).value.strip()
+        if not val:
+            self.notify("Path is required.", severity="error")
+            return
+        self.dismiss(val)
+
+    @on(Button.Pressed, "#btn_cancel")
+    def cancel(self) -> None:
+        self.dismiss(None)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Project Form Modal
+# ─────────────────────────────────────────────────────────────────────────────
+
+class ProjectFormScreen(ModalScreen[dict | None]):
+    def __init__(self, project: Project | None = None) -> None:
+        super().__init__()
+        self.project = project
+
+    def compose(self) -> ComposeResult:
+        p = self.project
+        title = "◈  EDIT PROJECT" if p else "◈  NEW PROJECT"
+        with Vertical():
+            yield Label(title, classes="form-title")
+
+            yield Label("NAME *", classes="field-label")
+            yield Input(value=p.name if p else "", placeholder="my-project",
+                        id="f_name", disabled=bool(p))
+
+            yield Label("DESCRIPTION", classes="field-label")
+            yield Input(value=p.description if p else "",
+                        placeholder="What this project does", id="f_desc")
+
+            yield Label("SAVE PATH", classes="field-label")
+            yield Input(value=p.path if p else "",
+                        placeholder="~/projects/my-app", id="f_path")
+
+            yield Label("TYPE", classes="field-label")
+            yield Select([(t, t) for t in PROJECT_TYPES],
+                         value=p.project_type if p else "other", id="f_type")
+
+            yield Label("STATUS", classes="field-label")
+            yield Select([(s, s) for s in PROJECT_STATUSES],
+                         value=p.status if p else "active", id="f_status")
+
+            yield Label("LANGUAGE", classes="field-label")
+            yield Input(value=p.language if p else "",
+                        placeholder="Python / TypeScript / Go …", id="f_lang")
+
+            yield Label("VERSION", classes="field-label")
+            yield Input(value=p.version if p else "0.1.0",
+                        placeholder="0.1.0", id="f_ver")
+
+            yield Label("AUTHOR", classes="field-label")
+            yield Input(value=p.author if p else "",
+                        placeholder="Your name", id="f_author")
+
+            yield Label("REPO URL", classes="field-label")
+            yield Input(value=p.repo_url if p else "",
+                        placeholder="https://github.com/…", id="f_repo")
+
+            yield Label("TAGS  (comma-separated)", classes="field-label")
+            yield Input(value=", ".join(p.tags) if p else "",
+                        placeholder="cli, tools, python", id="f_tags")
+
+            with Horizontal(classes="btn-row"):
+                yield Button("[ SAVE ]",   id="btn_save",   classes="primary-btn")
+                yield Button("[ CANCEL ]", id="btn_cancel", classes="cancel-btn")
+
+    def _collect(self) -> dict:
+        def v(id_: str) -> str:
+            return self.query_one(f"#{id_}", Input).value.strip()
+        def s(id_: str) -> str:
+            return str(self.query_one(f"#{id_}", Select).value)
+        tags_raw = v("f_tags")
+        tags = [t.strip() for t in tags_raw.split(",") if t.strip()]
+        return {
+            "name": v("f_name"), "description": v("f_desc"),
+            "path": v("f_path"), "project_type": s("f_type"),
+            "status": s("f_status"), "language": v("f_lang"),
+            "version": v("f_ver"), "author": v("f_author"),
+            "repo_url": v("f_repo"), "tags": tags,
+        }
+
+    @on(Button.Pressed, "#btn_save")
+    def save(self) -> None:
+        data = self._collect()
+        if not data["name"]:
+            self.notify("Name is required.", severity="error")
+            return
+        self.dismiss(data)
+
+    @on(Button.Pressed, "#btn_cancel")
+    def cancel(self) -> None:
+        self.dismiss(None)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Main App
+# ─────────────────────────────────────────────────────────────────────────────
+
+class ShevamApp(App):
+    TITLE = "SHEVAM"
+    CSS = THEME_CSS
+    BINDINGS = [
+        Binding("1", "goto_dash",     "Dashboard", show=True),
+        Binding("2", "goto_projects", "Projects",  show=True),
+        Binding("a", "add_project",   "Add",       show=True),
+        Binding("d", "remove_project","Delete",    show=True),
+        Binding("e", "edit_project",  "Edit",      show=True),
+        Binding("r", "refresh",       "Refresh",   show=False),
+        Binding("q", "quit",          "Quit",      show=True),
+    ]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.manager = ProjectManager()
+        self._selected: str | None = None
+        self._view = "dash"
+
+    # ── Layout ────────────────────────────────────────────────────────────
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=True)
+        with Horizontal():
+            # Nav rail
+            with Vertical(id="nav"):
+                yield Static("◈ SHEVAM", id="nav-brand")
+                yield Button("  01 · DASHBOARD",  id="nav_dash",     classes="nav-btn active-nav")
+                yield Button("  02 · PROJECTS",   id="nav_projects", classes="nav-btn")
+                yield Static("", classes="nav-spacer")
+                yield Button("  ⊕  ADD",          id="nav_add",      classes="nav-btn")
+                yield Button("  ⊞  REGISTER",     id="nav_reg",      classes="nav-btn")
+                yield Static("", classes="nav-spacer")
+                yield Button("  ✕  QUIT",         id="nav_quit",     classes="nav-btn nav-danger")
+
+            # Content switcher
+            with ContentSwitcher(initial="view-dash", id="content"):
+                # ── Dashboard ────────────────────────────────────────────
+                with Vertical(id="view-dash"):
+                    with Horizontal(id="dash-header"):
+                        with Vertical():
+                            yield Static("", id="dash-greeting")
+                            yield Static("project registry · local intelligence system", id="dash-sub")
+                    with Horizontal(id="dash-stats-row"):
+                        with Vertical(classes="stat-card"):
+                            yield Static("", id="stat-total-val",  classes="stat-value")
+                            yield Static("REGISTERED", classes="stat-label")
+                        with Vertical(classes="stat-card"):
+                            yield Static("", id="stat-active-val", classes="stat-value")
+                            yield Static("ACTIVE", classes="stat-label")
+                        with Vertical(classes="stat-card"):
+                            yield Static("", id="stat-langs-val",  classes="stat-value")
+                            yield Static("LANGUAGES", classes="stat-label")
+                        with Vertical(classes="stat-card"):
+                            yield Static("", id="stat-recent-val", classes="stat-value")
+                            yield Static("RECENT (7d)", classes="stat-label")
+                    yield Static("─── RECENT ACTIVITY", id="recent-title")
+                    yield DataTable(id="recent-table", cursor_type="row")
+
+                # ── Projects list ─────────────────────────────────────────
+                with Vertical(id="view-projects"):
+                    with Horizontal(id="projects-toolbar"):
+                        yield Button("⊕ ADD",        id="tb_add")
+                        yield Button("⊞ REGISTER",   id="tb_reg")
+                        yield Button("✎ EDIT",       id="tb_edit")
+                        yield Button("✕ REMOVE",     id="tb_remove", classes="btn-danger")
+                        yield Button("⟳ REFRESH",    id="tb_refresh")
+                    yield DataTable(id="projects-table", cursor_type="row")
+                    yield ScrollableContainer(
+                        Static("select a project ·", id="detail-text"),
+                        id="detail-pane",
+                    )
+
+        yield Static("", id="statusbar")
+        yield Footer()
+
+    # ── Mount ─────────────────────────────────────────────────────────────
+    def on_mount(self) -> None:
+        self._build_recent_table()
+        self._build_projects_table()
+        self._load_dashboard()
+        self._load_projects()
+
+    # ── Table builders ────────────────────────────────────────────────────
+    def _build_recent_table(self) -> None:
+        dt: DataTable = self.query_one("#recent-table", DataTable)
+        dt.add_columns("PROJECT", "TYPE", "STATUS", "LANG", "ACCESSED")
+
+    def _build_projects_table(self) -> None:
+        dt: DataTable = self.query_one("#projects-table", DataTable)
+        dt.add_columns("NAME", "TYPE", "STATUS", "LANG", "VERSION", "PATH", "UPDATED")
+
+    # ── Dashboard data ────────────────────────────────────────────────────
+    def _load_dashboard(self) -> None:
+        hour = datetime.now().hour
+        greeting = "GOOD MORNING" if hour < 12 else ("GOOD AFTERNOON" if hour < 18 else "GOOD EVENING")
+        self.query_one("#dash-greeting", Static).update(
+            f"[bold #00ff88]{greeting}[/]  ·  {datetime.now().strftime('%Y-%m-%d')}"
+        )
+
+        projects = self.manager.list_all()
+        total    = len(projects)
+        active   = sum(1 for p in projects if p.status == "active")
+        langs    = len({p.language for p in projects if p.language})
+
+        from datetime import timedelta
+        cutoff = (datetime.now() - timedelta(days=7)).isoformat()
+        recent_count = sum(
+            1 for p in projects
+            if (p.updated_at or "") >= cutoff
+        )
+
+        self.query_one("#stat-total-val",  Static).update(str(total))
+        self.query_one("#stat-active-val", Static).update(str(active))
+        self.query_one("#stat-langs-val",  Static).update(str(langs))
+        self.query_one("#stat-recent-val", Static).update(str(recent_count))
+
+        dt: DataTable = self.query_one("#recent-table", DataTable)
+        dt.clear()
+        sc_map = {
+            "active": "#00ff88", "paused": "#ffcc00",
+            "archived": "#2a8050", "completed": "#00ccff",
+        }
+        for r in self.manager.get_recent(10):
+            sc = sc_map.get(r.get("status", ""), "#4a9060")
+            dt.add_row(
+                Text(r["name"], style="bold #a0ffb0"),
+                r.get("project_type", "—"),
+                Text(r.get("status", "—"), style=sc),
+                r.get("language") or "—",
+                r.get("accessed_at", "")[:16].replace("T", " "),
+                key=r["name"],
+            )
+
+    # ── Projects data ─────────────────────────────────────────────────────
+    def _load_projects(self) -> None:
+        dt: DataTable = self.query_one("#projects-table", DataTable)
+        dt.clear()
+        sc_map = {
+            "active": "#00ff88", "paused": "#ffcc00",
+            "archived": "#2a8050", "completed": "#00ccff",
+        }
+        projects = self.manager.list_all()
+        for p in projects:
+            sc = sc_map.get(p.status, "#4a9060")
+            dt.add_row(
+                Text(p.name, style="bold #a0ffb0"),
+                p.project_type,
+                Text(p.status, style=sc),
+                p.language or "—",
+                p.version,
+                (p.path or "—")[-28:],
+                (p.updated_at or "")[:10],
+                key=p.name,
+            )
+        self._status(f"{len(projects)} projects in registry")
+
+    # ── Status bar ────────────────────────────────────────────────────────
+    def _status(self, msg: str) -> None:
+        self.query_one("#statusbar", Static).update(f"  ◈  {msg}")
+
+    # ── Detail pane ───────────────────────────────────────────────────────
+    def _show_detail(self, name: str) -> None:
+        try:
+            p = self.manager.get(name)
+        except ProjectNotFoundError:
+            return
+        sc_map = {"active": "#00ff88", "paused": "#ffcc00",
+                  "archived": "#2a8050", "completed": "#00ccff"}
+        sc = sc_map.get(p.status, "#a0ffb0")
+        lines = [
+            f"[bold #00ff88]{p.name}[/]   [{sc}]{p.status}[/{sc}]   [dim]{p.project_type}[/]",
+            f"[dim]{p.description or 'no description'}[/]",
+            "",
+            f"[#1a5030]LANG[/]  {p.language or '—'}   "
+            f"[#1a5030]VER[/]  {p.version}   "
+            f"[#1a5030]AUTHOR[/]  {p.author or '—'}",
+            f"[#1a5030]PATH[/]  {p.path or '—'}",
+            f"[#1a5030]REPO[/]  {p.repo_url or '—'}",
+            f"[#1a5030]TAGS[/]  {', '.join(p.tags) if p.tags else '—'}",
+            f"[dim]created {p.created_at}   updated {p.updated_at}[/]",
+        ]
+        self.query_one("#detail-text", Static).update("\n".join(lines))
+
+    # ── Nav switching ─────────────────────────────────────────────────────
+    def _switch(self, view: str) -> None:
+        self._view = view
+        self.query_one("ContentSwitcher").current = f"view-{view}"
+        for btn_id, v in [("nav_dash", "dash"), ("nav_projects", "projects")]:
+            btn = self.query_one(f"#{btn_id}", Button)
+            if v == view:
+                btn.add_class("active-nav")
+            else:
+                btn.remove_class("active-nav")
+
+    def action_goto_dash(self)     -> None:
+        self._load_dashboard()
+        self._switch("dash")
+
+    def action_goto_projects(self) -> None:
+        self._load_projects()
+        self._switch("projects")
+
+    def action_refresh(self) -> None:
+        self._load_dashboard()
+        self._load_projects()
+
+    # ── Row selection ─────────────────────────────────────────────────────
+    @on(DataTable.RowHighlighted, "#projects-table")
+    def row_hl_projects(self, e: DataTable.RowHighlighted) -> None:
+        if e.row_key and e.row_key.value:
+            self._selected = str(e.row_key.value)
+            self._show_detail(self._selected)
+
+    @on(DataTable.RowHighlighted, "#recent-table")
+    def row_hl_recent(self, e: DataTable.RowHighlighted) -> None:
+        if e.row_key and e.row_key.value:
+            self._selected = str(e.row_key.value)
+
+    # ── Nav button events ──────────────────────────────────────────────────
+    @on(Button.Pressed, "#nav_dash")
+    def nb_dash(self)     -> None: self.action_goto_dash()
+    @on(Button.Pressed, "#nav_projects")
+    def nb_projects(self) -> None: self.action_goto_projects()
+    @on(Button.Pressed, "#nav_quit")
+    def nb_quit(self)     -> None: self.exit()
+    @on(Button.Pressed, "#nav_add")
+    def nb_add(self)      -> None: self.action_add_project()
+    @on(Button.Pressed, "#nav_reg")
+    def nb_reg(self)      -> None: self._open_register()
+
+    # ── Toolbar button events ──────────────────────────────────────────────
+    @on(Button.Pressed, "#tb_add")
+    def tb_add(self)     -> None: self.action_add_project()
+    @on(Button.Pressed, "#tb_reg")
+    def tb_reg(self)     -> None: self._open_register()
+    @on(Button.Pressed, "#tb_edit")
+    def tb_edit(self)    -> None: self.action_edit_project()
+    @on(Button.Pressed, "#tb_remove")
+    def tb_remove(self)  -> None: self.action_remove_project()
+    @on(Button.Pressed, "#tb_refresh")
+    def tb_refresh(self) -> None:
+        self._load_projects()
+        self._load_dashboard()
+
+    # ── Actions ────────────────────────────────────────────────────────────
+    def action_add_project(self) -> None:
+        def handle(result: dict | None) -> None:
+            if not result:
+                return
+            proj = Project(**result)
+            proj.path = self.manager.resolve_path(proj.path)
+            try:
+                self.manager.add(proj)
+                self._load_projects()
+                self._load_dashboard()
+                self.notify(f"'{proj.name}' registered.", severity="information")
+            except ProjectExistsError as e:
+                self.notify(str(e), severity="error")
+        self.push_screen(ProjectFormScreen(), handle)
+
+    def _open_register(self) -> None:
+        def handle(path: str | None) -> None:
+            if not path:
+                return
+            try:
+                proj = self.manager.add_from_dir(path)
+                self._load_projects()
+                self._load_dashboard()
+                self.notify(f"'{proj.name}' imported from {path}", severity="information")
+            except (ProjectFileNotFoundError, ProjectExistsError) as e:
+                self.notify(str(e), severity="error")
+        self.push_screen(AddFromDirScreen(), handle)
+
+    def action_edit_project(self) -> None:
+        if not self._selected:
+            self.notify("Select a project first.", severity="warning")
+            return
+        try:
+            p = self.manager.get(self._selected)
+        except ProjectNotFoundError as e:
+            self.notify(str(e), severity="error")
+            return
+
+        def handle(result: dict | None) -> None:
+            if not result:
+                return
+            result.pop("name", None)
+            try:
+                self.manager.update(self._selected, result)
+                self._load_projects()
+                self._load_dashboard()
+                self._show_detail(self._selected)
+                self.notify("Project updated.", severity="information")
+            except ProjectNotFoundError as e:
+                self.notify(str(e), severity="error")
+        self.push_screen(ProjectFormScreen(project=p), handle)
+
+    def action_remove_project(self) -> None:
+        if not self._selected:
+            self.notify("Select a project first.", severity="warning")
+            return
+        name = self._selected
+
+        def confirmed(yes: bool) -> None:
+            if not yes:
+                return
+            try:
+                self.manager.remove(name)
+                self._selected = None
+                self.query_one("#detail-text", Static).update("select a project ·")
+                self._load_projects()
+                self._load_dashboard()
+                self.notify(f"'{name}' removed.", severity="warning")
+            except ProjectNotFoundError as e:
+                self.notify(str(e), severity="error")
+        self.push_screen(ConfirmModal(f"REMOVE  '{name}'?"), confirmed)
+
+
+def launch() -> None:
+    ShevamApp().run()
