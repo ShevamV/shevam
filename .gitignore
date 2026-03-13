@@ -1,0 +1,4 @@
+shevam/__pycache__/
+shevam/*.pyc
+.vscode/
+shevam/__pycache__/*
