@@ -1,37 +1,379 @@
+"""
+plugins_builtin/git_info/cli.py — Full git CLI via subprocess.
+shevam git_info <command>  OR  shevam -m git_info <command>
+"""
 from __future__ import annotations
-import subprocess
 from pathlib import Path
+from typing import Optional
 import typer
 from rich.console import Console
+from rich.panel import Panel
+from rich.prompt import Confirm, Prompt
 from rich.table import Table
 from rich.text import Text
 
-cli_app = typer.Typer(name="git_info", help="Simple git info (subprocess)")
+from .git_core import (
+    repo_status, commit_log, list_branches,
+    staged_diff_stat, unstaged_diff_stat,
+    git_stash_list, git_tag_list,
+    git_init, git_stage, git_unstage, git_commit,
+    git_branch_create, git_checkout, git_merge,
+    git_stash, git_stash_pop, git_tag_create,
+    git_revert, git_reset, git_discard,
+    git_remote_add, git_fetch, git_pull, git_push,
+)
 
-def _git_info(path):
-    if not path or not Path(path).is_dir():
-        return "—","no path"
+console     = Console()
+err_console = Console(stderr=True, style="bold red")
+cli_app     = typer.Typer(name="git_info",
+                          help="Git operations (subprocess)",
+                          no_args_is_help=True)
+
+def _ok(m):  console.print(f"[bold green]✔[/]  {m}")
+def _err(m): err_console.print(f"✗  {m}")
+def _info(m):console.print(f"[dim cyan]  {m}[/]")
+
+def _resolve(target: str) -> str:
     try:
-        branch = subprocess.check_output(["git","-C",path,"rev-parse","--abbrev-ref","HEAD"],
-            stderr=subprocess.DEVNULL,text=True,timeout=3).strip()
-        out = subprocess.check_output(["git","-C",path,"status","--porcelain"],
-            stderr=subprocess.DEVNULL,text=True,timeout=3).strip()
-        return branch,("clean" if not out else f"{len(out.splitlines())} changes")
-    except Exception:
-        return "—","not a repo"
+        from shevam.db import Database
+        p = Database.get().get_project(target)
+        if p and p.get("path"):
+            return str(Path(p["path"]).expanduser().resolve())
+    except Exception: pass
+    return str(Path(target).expanduser().resolve())
 
+def _sc(label):
+    if "clean" in label:      return "green"
+    if "not a repo" in label: return "dim"
+    if "error" in label:      return "red"
+    return "yellow"
+
+# ── status ────────────────────────────────────────────────────────────────────
 @cli_app.command("status")
-def cmd_status(name: str = typer.Argument(..., help="Project name or 'all'")) -> None:
-    """Show git status."""
-    from shevam.db import Database
-    console = Console()
-    db = Database.get()
-    projects = db.all_projects() if name=="all" else [db.get_project(name)]
-    projects = [p for p in projects if p]
-    if not projects: console.print("[red]not found[/]"); return
-    t = Table(border_style="cyan", header_style="bold cyan")
-    t.add_column("PROJECT"); t.add_column("BRANCH"); t.add_column("STATUS"); t.add_column("PATH",max_width=35)
+def cmd_status(target: str = typer.Argument(".", help="Project name or path")) -> None:
+    """Detailed git status."""
+    path = _resolve(target)
+    st   = repo_status(path)
+    if not st.is_repo:
+        console.print(Panel(
+            f"[dim]{path}[/]\n\n[bold #ff4040]✕  Not a git repository[/]\n\n"
+            "Run [bold cyan]shevam git_info init[/] to initialise.",
+            title="◈ git status", border_style="red"))
+        return
+    ab = ""
+    if st.upstream:
+        p = []
+        if st.ahead:  p.append(f"[green]↑{st.ahead}[/]")
+        if st.behind: p.append(f"[red]↓{st.behind}[/]")
+        ab = "  " + " ".join(p) if p else ""
+    lines = [
+        f"[bold #00ff88]{st.branch}[/]"
+        + (f"  [dim]→ {st.upstream}[/]{ab}" if st.upstream else "")
+        + (f"  [dim]tag:{st.nearest_tag}[/]" if st.nearest_tag else ""),
+        f"[dim]{path}[/]", "",
+    ]
+    lc = st.last_commit
+    if lc:
+        lines += [f"[bold]last commit[/]  [cyan]{lc.short}[/]  {lc.msg}",
+                  f"[dim]by {lc.author}  ·  {lc.date}[/]", ""]
+    def _sec(items, title, color, icon):
+        if not items: return
+        lines.append(f"[bold {color}]{icon}  {title}  ({len(items)})[/]")
+        for fc in items:
+            lines.append(f"  [{color}]{fc.label:<10}[/{color}] {fc.path}")
+        lines.append("")
+    _sec(st.staged,    "STAGED",    "green",  "+")
+    _sec(st.unstaged,  "MODIFIED",  "yellow", "~")
+    _sec(st.untracked, "UNTRACKED", "#ff8040","?")
+    _sec(st.conflicts, "CONFLICTS", "red",    "!")
+    if st.is_clean: lines.append("[green]●  working tree clean[/]")
+    if st.remotes:  lines.append(f"[dim]remotes:  {', '.join(st.remotes)}[/]")
+    border = "green" if st.is_clean else "yellow"
+    console.print(Panel("\n".join(lines), title=f"◈ git status · {target}", border_style=border))
+
+# ── overview ──────────────────────────────────────────────────────────────────
+@cli_app.command("overview")
+def cmd_overview() -> None:
+    """Git status for ALL registered projects."""
+    try:
+        from shevam.db import Database
+        projects = Database.get().all_projects()
+    except Exception: _err("Could not load projects."); raise typer.Exit(1)
+    if not projects: console.print("[dim]no projects[/]"); return
+    t = Table(title="[bold cyan]git overview[/]",
+              border_style="cyan", header_style="bold cyan")
+    for col in ["PROJECT","BRANCH","STATUS","S","M","?","LAST COMMIT","DATE"]:
+        t.add_column(col)
     for p in projects:
-        branch, status = _git_info(p.get("path",""))
-        t.add_row(p["name"],branch,Text(status,style="green" if status=="clean" else "yellow"),p.get("path","—"))
+        st = repo_status(p.get("path",""))
+        lc = st.last_commit
+        t.add_row(
+            p["name"], st.branch,
+            Text(st.status_label, style=_sc(st.status_label)),
+            str(len(st.staged)),str(len(st.unstaged)),str(len(st.untracked)),
+            (f"{lc.short} {lc.msg[:32]}" if lc else "—"),
+            (lc.date[:10] if lc else "—"),
+        )
     console.print(t)
+
+# ── init ──────────────────────────────────────────────────────────────────────
+@cli_app.command("init")
+def cmd_init(target: str = typer.Argument(".", help="Project name or path")) -> None:
+    """git init."""
+    ok, msg = git_init(_resolve(target))
+    (_ok if ok else _err)(msg)
+    if not ok: raise typer.Exit(1)
+
+# ── add / unstage ─────────────────────────────────────────────────────────────
+@cli_app.command("add")
+def cmd_add(
+    target: str       = typer.Argument(".", help="Project name or path"),
+    files:  list[str] = typer.Argument(None),
+) -> None:
+    """Stage files (default: all)."""
+    ok, msg = git_stage(_resolve(target), list(files) if files else None)
+    (_ok if ok else _err)(msg)
+    if not ok: raise typer.Exit(1)
+
+@cli_app.command("unstage")
+def cmd_unstage(
+    target: str       = typer.Argument(".", help="Project name or path"),
+    files:  list[str] = typer.Argument(None),
+) -> None:
+    """Unstage files."""
+    ok, msg = git_unstage(_resolve(target), list(files) if files else None)
+    (_ok if ok else _err)(msg)
+    if not ok: raise typer.Exit(1)
+
+# ── commit ────────────────────────────────────────────────────────────────────
+@cli_app.command("commit")
+def cmd_commit(
+    target:  str           = typer.Argument(".", help="Project name or path"),
+    message: Optional[str] = typer.Option(None, "-m", "--message"),
+    author:  Optional[str] = typer.Option(None, "-a", "--author"),
+    email:   Optional[str] = typer.Option(None, "-e", "--email"),
+    all_:    bool          = typer.Option(False, "--all", help="Stage all first"),
+) -> None:
+    """Commit staged changes."""
+    path = _resolve(target)
+    if all_:
+        ok, msg = git_stage(path)
+        if not ok: _err(f"Stage failed: {msg}"); raise typer.Exit(1)
+        _info(msg)
+    if not message:
+        st = repo_status(path)
+        if st.staged:
+            console.print("[bold]Staged:[/]")
+            for fc in st.staged: console.print(f"  [green]+[/] {fc.path}")
+            console.print()
+        message = Prompt.ask("  [dim]commit message[/]", console=console)
+        if not message: _err("Message required."); raise typer.Exit(1)
+    ok, msg = git_commit(path, message, author or "", email or "")
+    (_ok if ok else _err)(msg)
+    if not ok: raise typer.Exit(1)
+
+# ── log ───────────────────────────────────────────────────────────────────────
+@cli_app.command("log")
+def cmd_log(
+    target:  str = typer.Argument(".", help="Project name or path"),
+    limit:   int = typer.Option(20, "-n"),
+    oneline: bool= typer.Option(False, "--oneline"),
+) -> None:
+    """Commit history."""
+    commits = commit_log(_resolve(target), limit)
+    if not commits: console.print("[dim]no commits[/]"); return
+    if oneline:
+        for c in commits: console.print(f"[cyan]{c.short}[/]  {c.msg}")
+        return
+    t = Table(title=f"[bold cyan]git log · {target}[/]",
+              border_style="cyan", header_style="bold cyan")
+    t.add_column("HASH",style="cyan",width=9); t.add_column("MESSAGE",max_width=55)
+    t.add_column("AUTHOR",style="dim",max_width=20); t.add_column("DATE",style="dim")
+    t.add_column("REFS",style="dim",max_width=28)
+    for c in commits:
+        t.add_row(c.short, c.msg, c.author, c.date, c.refs or "—")
+    console.print(t)
+
+# ── branch ────────────────────────────────────────────────────────────────────
+@cli_app.command("branch")
+def cmd_branch(
+    target:   str           = typer.Argument(".", help="Project name or path"),
+    create:   Optional[str] = typer.Option(None, "-c","--create"),
+    switch:   Optional[str] = typer.Option(None, "-s","--switch"),
+    merge_br: Optional[str] = typer.Option(None, "--merge"),
+    from_ref: str           = typer.Option("HEAD","--from"),
+) -> None:
+    """List, create, switch, or merge branches."""
+    path = _resolve(target)
+    if create:
+        ok, msg = git_branch_create(path, create, from_ref)
+        (_ok if ok else _err)(msg); return
+    if switch:
+        ok, msg = git_checkout(path, switch)
+        (_ok if ok else _err)(msg); return
+    if merge_br:
+        ok, msg = git_merge(path, merge_br)
+        (_ok if ok else _err)(msg); return
+    branches = list_branches(path)
+    if not branches: console.print("[dim]no branches[/]"); return
+    t = Table(title=f"[bold cyan]branches · {target}[/]",
+              border_style="cyan", header_style="bold cyan")
+    for col in ["BRANCH","HEAD","UPSTREAM","↑","↓","LAST COMMIT"]:
+        t.add_column(col)
+    for b in branches:
+        t.add_row(
+            Text(b.name, style="bold" if b.is_head else ""),
+            Text("◈", style="bold green") if b.is_head else Text(""),
+            b.upstream or "—",
+            str(b.ahead)  if b.ahead  else "—",
+            str(b.behind) if b.behind else "—",
+            b.last_msg,
+        )
+    console.print(t)
+
+# ── diff ──────────────────────────────────────────────────────────────────────
+@cli_app.command("diff")
+def cmd_diff(target: str = typer.Argument(".", help="Project name or path")) -> None:
+    """Show staged + unstaged diff stats."""
+    path = _resolve(target)
+    s = staged_diff_stat(path); u = unstaged_diff_stat(path)
+    if not s and not u: console.print("[dim]no changes[/]"); return
+    t = Table(title=f"[bold cyan]diff · {target}[/]",
+              border_style="cyan", header_style="bold cyan")
+    t.add_column("AREA",width=8); t.add_column("FILE",max_width=55)
+    t.add_column("+",style="green"); t.add_column("-",style="red")
+    for d in s:  t.add_row(Text("STAGED","green"),   d.path, str(d.insertions), str(d.deletions))
+    for d in u:  t.add_row(Text("UNSTAGED","yellow"),d.path, str(d.insertions), str(d.deletions))
+    console.print(t)
+
+# ── stash ─────────────────────────────────────────────────────────────────────
+@cli_app.command("stash")
+def cmd_stash(
+    target:  str           = typer.Argument(".", help="Project name or path"),
+    pop:     bool          = typer.Option(False,"--pop"),
+    message: Optional[str] = typer.Option(None,"-m"),
+    list_:   bool          = typer.Option(False,"--list"),
+) -> None:
+    """Stash, pop, or list stashes."""
+    path = _resolve(target)
+    if list_:
+        stashes = git_stash_list(path)
+        if not stashes: console.print("[dim]no stashes[/]"); return
+        for s in stashes: console.print(f"  [cyan]{s}[/]")
+        return
+    ok, msg = git_stash_pop(path) if pop else git_stash(path, message or "")
+    (_ok if ok else _err)(msg)
+    if not ok: raise typer.Exit(1)
+
+# ── tag ───────────────────────────────────────────────────────────────────────
+@cli_app.command("tag")
+def cmd_tag(
+    target:  str           = typer.Argument(".", help="Project name or path"),
+    name:    Optional[str] = typer.Option(None,"-n","--name"),
+    message: Optional[str] = typer.Option(None,"-m","--message"),
+    list_:   bool          = typer.Option(False,"--list"),
+) -> None:
+    """Create or list tags."""
+    path = _resolve(target)
+    if list_ or not name:
+        tags = git_tag_list(path)
+        if not tags: console.print("[dim]no tags[/]"); return
+        for t in tags: console.print(f"  [yellow]◷[/]  {t}")
+        return
+    ok, msg = git_tag_create(path, name, message or "")
+    (_ok if ok else _err)(msg)
+    if not ok: raise typer.Exit(1)
+
+# ── revert ────────────────────────────────────────────────────────────────────
+@cli_app.command("revert")
+def cmd_revert(
+    target: str = typer.Argument(".", help="Project name or path"),
+    commit: str = typer.Argument(...),
+) -> None:
+    """Revert a commit (creates revert commit)."""
+    ok, msg = git_revert(_resolve(target), commit)
+    (_ok if ok else _err)(msg)
+    if not ok: raise typer.Exit(1)
+
+# ── reset ─────────────────────────────────────────────────────────────────────
+@cli_app.command("reset")
+def cmd_reset(
+    target: str  = typer.Argument(".", help="Project name or path"),
+    ref:    str  = typer.Argument(...),
+    mode:   str  = typer.Option("mixed","-m","--mode"),
+    force:  bool = typer.Option(False,"-f","--force"),
+) -> None:
+    """Reset HEAD to a ref."""
+    if mode == "hard" and not force:
+        if not Confirm.ask(f"  [red]Hard reset to {ref}? Discards all changes.[/]",
+                           console=console, default=False):
+            console.print("[dim]Aborted.[/]"); raise typer.Exit()
+    ok, msg = git_reset(_resolve(target), ref, mode)
+    (_ok if ok else _err)(msg)
+    if not ok: raise typer.Exit(1)
+
+# ── discard ───────────────────────────────────────────────────────────────────
+@cli_app.command("discard")
+def cmd_discard(
+    target: str       = typer.Argument(".", help="Project name or path"),
+    files:  list[str] = typer.Argument(None),
+    force:  bool      = typer.Option(False,"-f","--force"),
+) -> None:
+    """Discard working tree changes (DESTRUCTIVE)."""
+    if not force:
+        what = ", ".join(files) if files else "ALL changes"
+        if not Confirm.ask(f"  [red]Discard {what}?[/]", console=console, default=False):
+            console.print("[dim]Aborted.[/]"); raise typer.Exit()
+    ok, msg = git_discard(_resolve(target), list(files) if files else None)
+    (_ok if ok else _err)(msg)
+    if not ok: raise typer.Exit(1)
+
+# ── remote ────────────────────────────────────────────────────────────────────
+@cli_app.command("remote")
+def cmd_remote(
+    target: str           = typer.Argument(".", help="Project name or path"),
+    add:    Optional[str] = typer.Option(None,"--add", help="remote_name:url"),
+) -> None:
+    """Manage remotes."""
+    path = _resolve(target)
+    if add:
+        if ":" not in add: _err("Use --add name:url"); raise typer.Exit(1)
+        name, url = add.split(":", 1)
+        ok, msg = git_remote_add(path, name, url)
+        (_ok if ok else _err)(msg); return
+    st = repo_status(path)
+    if st.remotes:
+        for r in st.remotes: console.print(f"  [cyan]{r}[/]")
+    else:
+        console.print("[dim]no remotes[/]")
+
+# ── fetch / pull / push ───────────────────────────────────────────────────────
+@cli_app.command("fetch")
+def cmd_fetch(
+    target: str           = typer.Argument(".", help="Project name or path"),
+    remote: Optional[str] = typer.Argument(None),
+) -> None:
+    """Fetch from remote(s)."""
+    ok, msg = git_fetch(_resolve(target), remote or "")
+    (_ok if ok else _err)(msg)
+
+@cli_app.command("pull")
+def cmd_pull(
+    target: str           = typer.Argument(".", help="Project name or path"),
+    remote: Optional[str] = typer.Argument(None),
+    branch: Optional[str] = typer.Argument(None),
+) -> None:
+    """Pull from remote."""
+    ok, msg = git_pull(_resolve(target), remote or "", branch or "")
+    (_ok if ok else _err)(msg)
+
+@cli_app.command("push")
+def cmd_push(
+    target:       str           = typer.Argument(".", help="Project name or path"),
+    remote:       str           = typer.Argument("origin"),
+    branch:       Optional[str] = typer.Argument(None),
+    set_upstream: bool          = typer.Option(False,"-u","--set-upstream"),
+) -> None:
+    """Push to remote."""
+    ok, msg = git_push(_resolve(target), remote, branch or "", set_upstream)
+    (_ok if ok else _err)(msg)

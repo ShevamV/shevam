@@ -1,42 +1,622 @@
+"""
+plugins_builtin/git_info/view.py — Full Git Dashboard TUI view.
+Pure subprocess / no external git libs.
+"""
 from __future__ import annotations
-from pathlib import Path
-import subprocess
-from textual.widgets import Static, DataTable
-from textual.containers import Vertical
+
+from textual.app import ComposeResult
+from textual.containers import Container, Horizontal, Vertical, ScrollableContainer
+from textual.screen import ModalScreen
+from textual.widgets import (
+    Button, DataTable, Input, Label,
+    RichLog, Select, Static, TabbedContent, TabPane,
+)
+from textual import on
 from rich.text import Text
 
-def _git_info(path):
-    if not path or not Path(path).is_dir():
-        return "—","no path"
+from .git_core import (
+    RepoStatus, FileChange,
+    repo_status, commit_log, list_branches,
+    staged_diff_stat, unstaged_diff_stat,
+    git_stash_list, git_tag_list,
+    git_init, git_stage, git_unstage, git_commit,
+    git_branch_create, git_checkout, git_merge,
+    git_stash, git_stash_pop, git_tag_create,
+    git_revert, git_reset, git_discard,
+)
+
+GIT_CSS = """
+#gv-header {
+    height: 3; background: #020408; border-bottom: solid #0a2518;
+    padding: 0 2; content-align: left middle;
+    color: #00ff88; text-style: bold;
+}
+#gv-stats {
+    height: 3; background: #020408; border-bottom: solid #041a0c; padding: 0 2;
+}
+.gv-stat {
+    width: 1fr; height: 100%; border-right: solid #041a0c;
+    padding: 0 2; content-align: left middle;
+}
+.gv-stat-val { color: #00ff88; text-style: bold; }
+.gv-stat-lbl { color: #1a5030; }
+#gv-toolbar {
+    height: 3; background: #020408; border-bottom: solid #041a0c;
+    padding: 0 1; align: left middle; overflow-x: auto;
+}
+#gv-toolbar Button {
+    height: 2; background: #030d07; border: solid #0a3020;
+    color: #2a8050; margin-right: 1; min-width: 10;
+}
+#gv-toolbar Button:hover    { color: #00ff88; border: solid #00ff88; }
+#gv-toolbar .tb-danger:hover{ color: #ff4040; border: solid #ff4040; }
+#gv-toolbar .tb-warn:hover  { color: #ffcc00; border: solid #ffcc00; }
+#gv-projects { height: 3fr; margin: 0; }
+#gv-detail   { height: 2fr; background: #020a05; border-top: solid #0a2518; }
+TabbedContent { background: #020a05; height: 100%; }
+TabPane       { background: #020a05; padding: 1 2; }
+Tab           { color: #1a5030; }
+Tab.-active   { color: #00ff88; }
+ContentTabs   { background: #020a05; border-bottom: solid #041a0c; }
+#gv-commit-table { height: 1fr; }
+#gv-branch-table { height: 1fr; }
+#gv-diff-log  { height: 1fr; background: #020408; }
+#gv-stash-log { height: 1fr; background: #020408; }
+#gv-tag-log   { height: 1fr; background: #020408; }
+
+GitConfirmModal > Container {
+    width: 60; height: auto; border: solid #ff4040;
+    background: #0a0404; padding: 1 2;
+}
+GitConfirmModal Label {
+    width: 100%; text-align: center; color: #ff8080; margin-bottom: 1;
+}
+GitConfirmModal Horizontal { height: auto; align: center middle; }
+GitConfirmModal Button { margin: 0 1; }
+
+GitCommitModal > Vertical,
+GitBranchModal > Vertical,
+GitTagModal    > Vertical,
+GitInputModal  > Vertical {
+    width: 66; height: auto; max-height: 90%;
+    border: solid #00ff88; background: #020a05;
+}
+.gm-title {
+    color: #00ff88; text-style: bold; border-bottom: solid #0a3020;
+    padding: 1 2; height: 3; content-align: left middle;
+}
+.gm-scroll { height: auto; max-height: 55vh; padding: 1 2; }
+.gm-label  { color: #1a5030; height: 1; margin-top: 1; }
+.gm-staged {
+    background: #030d07; border: solid #0a3020;
+    height: auto; max-height: 8; padding: 0 1; overflow-y: auto;
+}
+.gm-footer { height: 3; align: right middle; padding: 0 2; }
+.gm-input  { background: #030d07; border: solid #0a3020; color: #a0ffb0; }
+.gm-input:focus { border: solid #00ff88; color: #00ff88; }
+.gm-select { background: #030d07; border: solid #0a3020; color: #a0ffb0; }
+.gm-select:focus { border: solid #00ff88; }
+Button.gm-ok     { background: #041a0c; border: solid #00ff88; color: #00ff88; }
+Button.gm-cancel { background: #030d07; border: solid #0a3020; color: #2a8050; }
+Button.gm-danger { background: #0a0404; border: solid #ff4040; color: #ff4040; }
+Button.gm-warn   { background: #0a0800; border: solid #ffcc00; color: #ffcc00; }
+"""
+
+
+def _status_color(label: str) -> str:
+    if "clean"    in label: return "#00ff88"
+    if "not a repo" in label: return "#1a5030"
+    if "error"    in label: return "#ff4040"
+    if "no path"  in label: return "#503020"
+    return "#ffcc00"
+
+
+def _all_projects() -> list[tuple[str, str]]:
     try:
-        branch = subprocess.check_output(["git","-C",path,"rev-parse","--abbrev-ref","HEAD"],
-            stderr=subprocess.DEVNULL,text=True,timeout=3).strip()
-        out = subprocess.check_output(["git","-C",path,"status","--porcelain"],
-            stderr=subprocess.DEVNULL,text=True,timeout=3).strip()
-        return branch,("clean" if not out else f"{len(out.splitlines())} changes")
+        from shevam.db import Database
+        return [(p["name"], p.get("path", "")) for p in Database.get().all_projects()]
     except Exception:
-        return "—","not a repo"
+        return []
+
+
+# ─── Modals ───────────────────────────────────────────────────────────────────
+
+class GitConfirmModal(ModalScreen):
+    DEFAULT_CSS = GIT_CSS
+    def __init__(self, msg: str) -> None:
+        super().__init__(); self._msg = msg
+    def compose(self) -> ComposeResult:
+        with Container():
+            yield Label(f"⚠  {self._msg}")
+            with Horizontal():
+                yield Button("[ CONFIRM ]", id="c_yes", classes="gm-danger")
+                yield Button("[ CANCEL ]",  id="c_no",  classes="gm-cancel")
+    @on(Button.Pressed, "#c_yes")
+    def yes(self, _): self.dismiss(True)
+    @on(Button.Pressed, "#c_no")
+    def no(self, _):  self.dismiss(False)
+
+
+class GitCommitModal(ModalScreen):
+    DEFAULT_CSS = GIT_CSS
+    def __init__(self, staged: list) -> None:
+        super().__init__(); self._staged = staged
+    def compose(self) -> ComposeResult:
+        txt = "\n".join(f"  {fc.label:<10} {fc.path}" for fc in self._staged) \
+              or "  (no staged files)"
+        with Vertical():
+            yield Label("◈  COMMIT", classes="gm-title")
+            with ScrollableContainer(classes="gm-scroll"):
+                yield Label("STAGED", classes="gm-label")
+                yield Static(txt, classes="gm-staged")
+                yield Label("MESSAGE *", classes="gm-label")
+                yield Input(placeholder="feat: describe your change",
+                            id="cm_msg", classes="gm-input")
+                yield Label("AUTHOR NAME  (blank → git config)", classes="gm-label")
+                yield Input(placeholder="", id="cm_author", classes="gm-input")
+                yield Label("AUTHOR EMAIL  (blank → git config)", classes="gm-label")
+                yield Input(placeholder="", id="cm_email",  classes="gm-input")
+            with Horizontal(classes="gm-footer"):
+                yield Button("[ COMMIT ]", id="cm_ok",     classes="gm-ok")
+                yield Button("[ CANCEL ]", id="cm_cancel", classes="gm-cancel")
+    @on(Button.Pressed, "#cm_ok")
+    def ok(self, _):
+        msg = self.query_one("#cm_msg", Input).value.strip()
+        if not msg: self.notify("Message required.", severity="error"); return
+        self.dismiss({"msg": msg,
+                      "author": self.query_one("#cm_author", Input).value.strip(),
+                      "email":  self.query_one("#cm_email",  Input).value.strip()})
+    @on(Button.Pressed, "#cm_cancel")
+    def cancel(self, _): self.dismiss(None)
+
+
+class GitBranchModal(ModalScreen):
+    DEFAULT_CSS = GIT_CSS
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Label("◈  BRANCH", classes="gm-title")
+            with ScrollableContainer(classes="gm-scroll"):
+                yield Label("ACTION", classes="gm-label")
+                yield Select([("Create new branch","create"),
+                              ("Switch to branch", "switch"),
+                              ("Merge into current","merge")],
+                             value="create", id="br_action", classes="gm-select")
+                yield Label("BRANCH NAME *", classes="gm-label")
+                yield Input(placeholder="feature/my-feature",
+                            id="br_name", classes="gm-input")
+                yield Label("FROM  (create only, blank = HEAD)", classes="gm-label")
+                yield Input(placeholder="HEAD", id="br_from", classes="gm-input")
+            with Horizontal(classes="gm-footer"):
+                yield Button("[ OK ]",     id="br_ok",     classes="gm-ok")
+                yield Button("[ CANCEL ]", id="br_cancel", classes="gm-cancel")
+    @on(Button.Pressed, "#br_ok")
+    def ok(self, _):
+        name = self.query_one("#br_name", Input).value.strip()
+        if not name: self.notify("Branch name required.", severity="error"); return
+        self.dismiss({"action": str(self.query_one("#br_action", Select).value),
+                      "name":   name,
+                      "from":   self.query_one("#br_from", Input).value.strip() or "HEAD"})
+    @on(Button.Pressed, "#br_cancel")
+    def cancel(self, _): self.dismiss(None)
+
+
+class GitTagModal(ModalScreen):
+    DEFAULT_CSS = GIT_CSS
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Label("◈  TAG", classes="gm-title")
+            with ScrollableContainer(classes="gm-scroll"):
+                yield Label("TAG NAME *", classes="gm-label")
+                yield Input(placeholder="v1.0.0", id="tag_name", classes="gm-input")
+                yield Label("MESSAGE  (blank = lightweight)", classes="gm-label")
+                yield Input(placeholder="Release v1.0.0",
+                            id="tag_msg", classes="gm-input")
+            with Horizontal(classes="gm-footer"):
+                yield Button("[ CREATE TAG ]", id="tag_ok",     classes="gm-warn")
+                yield Button("[ CANCEL ]",     id="tag_cancel", classes="gm-cancel")
+    @on(Button.Pressed, "#tag_ok")
+    def ok(self, _):
+        name = self.query_one("#tag_name", Input).value.strip()
+        if not name: self.notify("Tag name required.", severity="error"); return
+        self.dismiss({"name": name,
+                      "msg":  self.query_one("#tag_msg", Input).value.strip()})
+    @on(Button.Pressed, "#tag_cancel")
+    def cancel(self, _): self.dismiss(None)
+
+
+class GitInputModal(ModalScreen):
+    DEFAULT_CSS = GIT_CSS
+    def __init__(self, title: str, label: str, placeholder: str = "") -> None:
+        super().__init__()
+        self._title = title; self._label = label; self._ph = placeholder
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Label(f"◈  {self._title}", classes="gm-title")
+            with ScrollableContainer(classes="gm-scroll"):
+                yield Label(self._label, classes="gm-label")
+                yield Input(placeholder=self._ph, id="gi_val", classes="gm-input")
+            with Horizontal(classes="gm-footer"):
+                yield Button("[ OK ]",     id="gi_ok",     classes="gm-ok")
+                yield Button("[ CANCEL ]", id="gi_cancel", classes="gm-cancel")
+    @on(Button.Pressed, "#gi_ok")
+    def ok(self, _):
+        val = self.query_one("#gi_val", Input).value.strip()
+        self.dismiss(val or None)
+    @on(Button.Pressed, "#gi_cancel")
+    def cancel(self, _): self.dismiss(None)
+
+
+# ─── Main View ────────────────────────────────────────────────────────────────
 
 class GitInfoView(Vertical):
-    DEFAULT_CSS = """
-    GitInfoView { padding: 1 2; }
-    #git-title { color: #00ff88; text-style: bold; border-bottom: solid #0a3020; height: 2; }
-    #git-table { height: 1fr; }
-    """
-    def compose(self):
-        yield Static("◈  GIT STATUS  ·  project repositories", id="git-title")
-        yield DataTable(id="git-table", cursor_type="row")
-    def on_mount(self):
-        dt = self.query_one("#git-table", DataTable)
-        dt.add_columns("PROJECT","BRANCH","STATUS","PATH")
-        self._refresh()
-    def _refresh(self):
-        from shevam.db import Database
-        dt = self.query_one("#git-table", DataTable)
+    DEFAULT_CSS = GIT_CSS
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._statuses: dict[str, RepoStatus] = {}
+        self._sel_name: str | None = None
+        self._sel_path: str | None = None
+        self._sel_st:   RepoStatus | None = None
+
+    def compose(self) -> ComposeResult:
+        yield Static("◈  GIT  ·  repository manager", id="gv-header")
+        with Horizontal(id="gv-stats"):
+            for id_, lbl in [("gvs-total","REPOS"),("gvs-clean","CLEAN"),
+                              ("gvs-dirty","DIRTY"),("gvs-norepo","NO GIT"),
+                              ("gvs-staged","STAGED")]:
+                with Vertical(classes="gv-stat"):
+                    yield Static("", id=id_, classes="gv-stat-val")
+                    yield Static(lbl, classes="gv-stat-lbl")
+        with Horizontal(id="gv-toolbar"):
+            yield Button("⟳ REFRESH",    id="gv_refresh")
+            yield Button("⊕ INIT",       id="gv_init")
+            yield Button("+ STAGE",      id="gv_stage")
+            yield Button("− UNSTAGE",    id="gv_unstage")
+            yield Button("✔ COMMIT",     id="gv_commit")
+            yield Button("⌥ BRANCH",    id="gv_branch")
+            yield Button("◷ TAG",       id="gv_tag")
+            yield Button("≡ STASH",     id="gv_stash")
+            yield Button("↑ STASH POP", id="gv_stash_pop")
+            yield Button("↺ REVERT",    id="gv_revert",  classes="tb-warn")
+            yield Button("⇤ RESET",     id="gv_reset",   classes="tb-warn")
+            yield Button("✕ DISCARD",   id="gv_discard", classes="tb-danger")
+        yield DataTable(id="gv-projects", cursor_type="row")
+        with Container(id="gv-detail"):
+            with TabbedContent(id="gv-tabs"):
+                with TabPane("STATUS",   id="tp-status"):
+                    yield ScrollableContainer(
+                        Static("[dim]select a project[/]", id="gv-status-body")
+                    )
+                with TabPane("LOG",      id="tp-log"):
+                    yield DataTable(id="gv-commit-table", cursor_type="row")
+                with TabPane("BRANCHES", id="tp-branches"):
+                    yield DataTable(id="gv-branch-table", cursor_type="row")
+                with TabPane("DIFF",     id="tp-diff"):
+                    yield RichLog(id="gv-diff-log",  highlight=True, markup=True)
+                with TabPane("STASH",    id="tp-stash"):
+                    yield RichLog(id="gv-stash-log", highlight=True, markup=True)
+                with TabPane("TAGS",     id="tp-tags"):
+                    yield RichLog(id="gv-tag-log",   highlight=True, markup=True)
+
+    def on_mount(self) -> None:
+        self.query_one("#gv-projects", DataTable).add_columns(
+            "PROJECT","BRANCH","STATUS","S","M","?","!",
+            "LAST COMMIT","AUTHOR","DATE","TAG","REMOTE",
+        )
+        self.query_one("#gv-commit-table", DataTable).add_columns(
+            "HASH","MESSAGE","AUTHOR","DATE","REFS",
+        )
+        self.query_one("#gv-branch-table", DataTable).add_columns(
+            "BRANCH","HEAD","UPSTREAM","↑","↓","LAST COMMIT",
+        )
+        self._load_all()
+
+    # ── Data ──────────────────────────────────────────────────────────────
+
+    def _load_all(self) -> None:
+        self._statuses = {}
+        for name, path in _all_projects():
+            self._statuses[name] = repo_status(path)
+        self._render_table(); self._render_stats()
+
+    def _render_stats(self) -> None:
+        sv = self._statuses.values()
+        vals = {
+            "gvs-total":  len(sv),
+            "gvs-clean":  sum(1 for s in sv if s.is_repo and s.is_clean),
+            "gvs-dirty":  sum(1 for s in sv if s.is_repo and not s.is_clean),
+            "gvs-norepo": sum(1 for s in sv if not s.is_repo),
+            "gvs-staged": sum(len(s.staged) for s in sv),
+        }
+        for id_, val in vals.items():
+            try: self.query_one(f"#{id_}", Static).update(str(val))
+            except Exception: pass
+
+    def _render_table(self) -> None:
+        dt = self.query_one("#gv-projects", DataTable)
         dt.clear()
-        for p in Database.get().all_projects():
-            path = p.get("path","")
-            branch, status = _git_info(path)
-            sc = "#00ff88" if status=="clean" else "#ffcc00"
-            dt.add_row(Text(p["name"],style="bold #a0ffb0"),branch,
-                       Text(status,style=sc),(path or "—")[-30:],key=p["name"])
+        self._project_names: list[str] = []
+        for name, st in self._statuses.items():
+            color = _status_color(st.status_label)
+            lc = st.last_commit
+            self._project_names.append(name)
+            dt.add_row(
+                Text(name, style="bold #a0ffb0"),
+                Text(st.branch, style="#2a9060" if st.is_repo else "#1a5030"),
+                Text(st.status_label, style=color),
+                Text(str(len(st.staged)),    style="#00ff88" if st.staged    else "#1a4028"),
+                Text(str(len(st.unstaged)),  style="#ffcc00" if st.unstaged  else "#1a4028"),
+                Text(str(len(st.untracked)), style="#ff8040" if st.untracked else "#1a4028"),
+                Text(str(len(st.conflicts)), style="#ff4040" if st.conflicts else "#1a4028"),
+                Text(f"{lc.short} {lc.msg[:32]}", style="#4a6a58") if lc else Text("—", style="#1a5030"),
+                Text(lc.author[:16] if lc else "—", style="#2a6040"),
+                Text(lc.date[:10]   if lc else "—", style="#1a4030"),
+                Text(st.nearest_tag or "—", style="#505030"),
+                Text(", ".join(st.remotes) if st.remotes else "—", style="#1a5030"),
+            )
+
+    # ── Row selection ─────────────────────────────────────────────────────
+
+    @on(DataTable.RowHighlighted, "#gv-projects")
+    def row_sel(self, e: DataTable.RowHighlighted) -> None:
+        names = getattr(self, "_project_names", [])
+        idx = e.cursor_row
+        if idx < 0 or idx >= len(names): return
+        name = names[idx]
+        self._sel_name = name
+        st = self._statuses.get(name)
+        if not st: return
+        self._sel_st = st; self._sel_path = st.path
+        self._render_status(st)
+        self._render_log(st.path)
+        self._render_branches(st.path)
+        self._render_diff(st)
+        self._render_stash(st.path)
+        self._render_tags(st.path)
+
+    # ── Tab renderers ─────────────────────────────────────────────────────
+
+    def _render_status(self, st: RepoStatus) -> None:
+        lines: list[str] = []
+        if not st.is_repo:
+            lines += [f"  [dim]{st.path}[/]",
+                      "  [bold #ff4040]✕  not a git repository[/]", "",
+                      "  press [bold]⊕ INIT[/] to initialise"]
+        else:
+            c  = _status_color(st.status_label)
+            ab = ""
+            if st.upstream:
+                p = []
+                if st.ahead:  p.append(f"[#00ff88]↑{st.ahead}[/]")
+                if st.behind: p.append(f"[#ff4040]↓{st.behind}[/]")
+                ab = "  " + " ".join(p) if p else ""
+            lines.append(
+                f"  [bold #00ff88]{st.branch}[/]"
+                + (f"  [dim]→ {st.upstream}[/]{ab}" if st.upstream else "")
+                + f"  [{c}]{st.status_label}[/{c}]"
+                + (f"  [dim]tag:{st.nearest_tag}[/]" if st.nearest_tag else "")
+            )
+            lines.append(f"  [dim]{st.path}[/]")
+            if st.remotes:
+                lines.append(f"  [#1a5030]remotes:[/]  {', '.join(st.remotes)}")
+            lines.append("")
+            lc = st.last_commit
+            if lc:
+                lines += [
+                    f"  [#1a5030]LAST COMMIT[/]  [#4a9060]{lc.short}[/]  {lc.msg}",
+                    f"  [#1a5030]BY[/]  {lc.author}  [#1a5030]·[/]  {lc.date}",
+                    (f"  [#1a5030]REFS[/]  [dim]{lc.refs}[/]" if lc.refs else ""),
+                    "",
+                ]
+
+            def _sec(items, title, color, icon):
+                if not items: return
+                lines.append(f"  [bold {color}]{icon}  {title}  ({len(items)})[/]")
+                for fc in items[:15]:
+                    lines.append(f"    [{color}]{fc.label:<10}[/{color}] {fc.path}")
+                if len(items) > 15: lines.append(f"    [dim]… {len(items)-15} more[/]")
+                lines.append("")
+
+            _sec(st.staged,    "STAGED",    "#00ff88", "+")
+            _sec(st.unstaged,  "MODIFIED",  "#ffcc00", "~")
+            _sec(st.untracked, "UNTRACKED", "#ff8040", "?")
+            _sec(st.conflicts, "CONFLICTS", "#ff4040", "!")
+            if st.is_clean: lines.append("  [#00ff88]●  working tree clean[/]")
+            if st.stash_count: lines.append(f"  [#1a5030]STASH[/]  {st.stash_count} stash(es)")
+            if st.error: lines.append(f"\n  [#ff4040]error: {st.error}[/]")
+
+        try: self.query_one("#gv-status-body", Static).update("\n".join(lines))
+        except Exception: pass
+
+    def _render_log(self, path: str) -> None:
+        dt = self.query_one("#gv-commit-table", DataTable); dt.clear()
+        if not path: return
+        self._commit_list: list = []
+        for c in commit_log(path, 40):
+            self._commit_list.append(c)
+            dt.add_row(
+                Text(c.short,         style="#4a9060"),
+                Text(c.msg[:56],      style="#a0ffb0"),
+                Text(c.author[:18],   style="#2a6040"),
+                Text(c.date,          style="#1a4030"),
+                Text(c.refs[:28] if c.refs else "—", style="#505030"),
+            )
+
+    def _render_branches(self, path: str) -> None:
+        dt = self.query_one("#gv-branch-table", DataTable); dt.clear()
+        if not path: return
+        for b in list_branches(path):
+            dt.add_row(
+                Text(b.name, style="bold #a0ffb0" if b.is_head else "#4a9060"),
+                Text("◈ HEAD", style="#00ff88") if b.is_head else Text(""),
+                Text(b.upstream or "—", style="#1a5030"),
+                Text(str(b.ahead)  if b.ahead  else "—", style="#00ff88"),
+                Text(str(b.behind) if b.behind else "—", style="#ff4040"),
+                Text(b.last_msg[:44], style="#2a6040"),
+            )
+
+    def _render_diff(self, st: RepoStatus) -> None:
+        log = self.query_one("#gv-diff-log", RichLog); log.clear()
+        if not st.is_repo or not st.path:
+            log.write("[dim]  no repository selected[/dim]"); return
+        s = staged_diff_stat(st.path)
+        u = unstaged_diff_stat(st.path)
+        if s:
+            log.write(f"[bold #00ff88]  STAGED  ({len(s)} files)[/bold #00ff88]")
+            for d in s:
+                ins = f"[#00ff88]+{d.insertions}[/]" if d.insertions else ""
+                dls = f"[#ff4040]-{d.deletions}[/]"  if d.deletions  else ""
+                log.write(f"  [#00ff88]S[/]  {d.path}  {ins}  {dls}")
+            log.write("")
+        if u:
+            log.write(f"[bold #ffcc00]  UNSTAGED  ({len(u)} files)[/bold #ffcc00]")
+            for d in u:
+                ins = f"[#00ff88]+{d.insertions}[/]" if d.insertions else ""
+                dls = f"[#ff4040]-{d.deletions}[/]"  if d.deletions  else ""
+                log.write(f"  [#ffcc00]M[/]  {d.path}  {ins}  {dls}")
+        if not s and not u: log.write("[dim]  no changes to diff[/dim]")
+
+    def _render_stash(self, path: str) -> None:
+        log = self.query_one("#gv-stash-log", RichLog); log.clear()
+        stashes = git_stash_list(path) if path else []
+        if not stashes: log.write("[dim]  no stashes[/dim]"); return
+        log.write(f"[bold #00ff88]  STASH LIST  ({len(stashes)})[/bold #00ff88]\n")
+        for s in stashes: log.write(f"  [#4a9060]{s}[/]")
+
+    def _render_tags(self, path: str) -> None:
+        log = self.query_one("#gv-tag-log", RichLog); log.clear()
+        tags = git_tag_list(path) if path else []
+        if not tags: log.write("[dim]  no tags[/dim]"); return
+        log.write(f"[bold #ffcc00]  TAGS  ({len(tags)})[/bold #ffcc00]\n")
+        for t in tags[:50]: log.write(f"  [#505030]◷[/]  [#a0ffb0]{t}[/]")
+
+    # ── Toolbar ───────────────────────────────────────────────────────────
+
+    def _need_sel(self) -> bool:
+        if self._sel_path: return False
+        self.notify("Select a project first.", severity="warning"); return True
+
+    def _reload_sel(self) -> None:
+        if self._sel_name and self._sel_path:
+            st = repo_status(self._sel_path)
+            self._statuses[self._sel_name] = st; self._sel_st = st
+            self._render_table(); self._render_stats()
+            self._render_status(st); self._render_log(self._sel_path)
+            self._render_branches(self._sel_path); self._render_diff(st)
+            self._render_stash(self._sel_path);    self._render_tags(self._sel_path)
+
+    @on(Button.Pressed, "#gv_refresh")
+    def do_refresh(self, _): self._load_all(); self.notify("Refreshed.", severity="information")
+
+    @on(Button.Pressed, "#gv_init")
+    def do_init(self, _):
+        if self._need_sel(): return
+        ok, msg = git_init(self._sel_path)
+        self.notify(msg, severity="information" if ok else "error")
+        if ok: self._reload_sel()
+
+    @on(Button.Pressed, "#gv_stage")
+    def do_stage(self, _):
+        if self._need_sel(): return
+        ok, msg = git_stage(self._sel_path)
+        self.notify(msg, severity="information" if ok else "error")
+        if ok: self._reload_sel()
+
+    @on(Button.Pressed, "#gv_unstage")
+    def do_unstage(self, _):
+        if self._need_sel(): return
+        ok, msg = git_unstage(self._sel_path)
+        self.notify(msg, severity="information" if ok else "error")
+        if ok: self._reload_sel()
+
+    @on(Button.Pressed, "#gv_commit")
+    def do_commit(self, _):
+        if self._need_sel(): return
+        staged = self._sel_st.staged if self._sel_st else []
+        def handle(r):
+            if not r: return
+            ok, msg = git_commit(self._sel_path, r["msg"], r["author"], r["email"])
+            self.notify(msg, severity="information" if ok else "error")
+            if ok: self._reload_sel()
+        self.app.push_screen(GitCommitModal(staged), handle)
+
+    @on(Button.Pressed, "#gv_branch")
+    def do_branch(self, _):
+        if self._need_sel(): return
+        def handle(r):
+            if not r: return
+            if r["action"] == "create":
+                ok, msg = git_branch_create(self._sel_path, r["name"], r["from"])
+            elif r["action"] == "switch":
+                ok, msg = git_checkout(self._sel_path, r["name"])
+            else:
+                ok, msg = git_merge(self._sel_path, r["name"])
+            self.notify(msg, severity="information" if ok else "error")
+            if ok: self._reload_sel()
+        self.app.push_screen(GitBranchModal(), handle)
+
+    @on(Button.Pressed, "#gv_tag")
+    def do_tag(self, _):
+        if self._need_sel(): return
+        def handle(r):
+            if not r: return
+            ok, msg = git_tag_create(self._sel_path, r["name"], r["msg"])
+            self.notify(msg, severity="information" if ok else "error")
+            if ok: self._reload_sel()
+        self.app.push_screen(GitTagModal(), handle)
+
+    @on(Button.Pressed, "#gv_stash")
+    def do_stash(self, _):
+        if self._need_sel(): return
+        def handle(m):
+            ok, msg = git_stash(self._sel_path, m or "")
+            self.notify(msg, severity="information" if ok else "error")
+            if ok: self._reload_sel()
+        self.app.push_screen(
+            GitInputModal("STASH", "MESSAGE  (optional)", "wip: in progress"), handle)
+
+    @on(Button.Pressed, "#gv_stash_pop")
+    def do_stash_pop(self, _):
+        if self._need_sel(): return
+        ok, msg = git_stash_pop(self._sel_path)
+        self.notify(msg, severity="information" if ok else "error")
+        if ok: self._reload_sel()
+
+    @on(Button.Pressed, "#gv_revert")
+    def do_revert(self, _):
+        if self._need_sel(): return
+        def handle(h):
+            if not h: return
+            ok, msg = git_revert(self._sel_path, h)
+            self.notify(msg, severity="information" if ok else "error")
+            if ok: self._reload_sel()
+        self.app.push_screen(
+            GitInputModal("REVERT", "COMMIT HASH to revert", "abc1234"), handle)
+
+    @on(Button.Pressed, "#gv_reset")
+    def do_reset(self, _):
+        if self._need_sel(): return
+        def handle_ref(ref):
+            if not ref: return
+            def confirmed(yes):
+                if not yes: return
+                ok, msg = git_reset(self._sel_path, ref, "mixed")
+                self.notify(msg, severity="information" if ok else "error")
+                if ok: self._reload_sel()
+            self.app.push_screen(
+                GitConfirmModal(f"Reset to '{ref}' (mixed)?"), confirmed)
+        self.app.push_screen(
+            GitInputModal("RESET", "RESET TO  (ref or hash)", "HEAD~1"), handle_ref)
+
+    @on(Button.Pressed, "#gv_discard")
+    def do_discard(self, _):
+        if self._need_sel(): return
+        def confirmed(yes):
+            if not yes: return
+            ok, msg = git_discard(self._sel_path)
+            self.notify(msg, severity="warning" if ok else "error")
+            if ok: self._reload_sel()
+        self.app.push_screen(
+            GitConfirmModal(
+                f"DISCARD all changes in '{self._sel_name}'?  Cannot be undone."),
+            confirmed)
