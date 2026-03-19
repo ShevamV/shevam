@@ -12,7 +12,7 @@ class GitInfoPlugin(ShevamPlugin):
     description = "Full git dashboard + CLI via subprocess (no extra deps)"
     author      = "shevam built-in"
 
-    def load(self):
+    def load(self) -> None:
         try:
             from shevam.error_log import log_info
             log_info("git_info", "plugin loading")

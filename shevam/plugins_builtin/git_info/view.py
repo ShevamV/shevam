@@ -1,9 +1,10 @@
 """
-plugins_builtin/git_info/view.py — Full Git Dashboard TUI view.
-Pure subprocess / no external git libs.
+plugins_builtin/git_info/view.py — Enhanced Git Dashboard TUI view.
+Full git dashboard with activity heatmap, commit graph, branch topology.
 """
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from textual.app import ComposeResult
 from textual.containers import Container, Horizontal, Vertical, ScrollableContainer
 from textual.screen import ModalScreen
@@ -32,7 +33,7 @@ GIT_CSS = """
     color: #00ff88; text-style: bold;
 }
 #gv-stats {
-    height: 3; background: #020408; border-bottom: solid #041a0c; padding: 0 2;
+    height: 4; background: #020408; border-bottom: solid #041a0c; padding: 0 2;
 }
 .gv-stat {
     width: 1fr; height: 100%; border-right: solid #041a0c;
@@ -51,8 +52,17 @@ GIT_CSS = """
 #gv-toolbar Button:hover    { color: #00ff88; border: solid #00ff88; }
 #gv-toolbar .tb-danger:hover{ color: #ff4040; border: solid #ff4040; }
 #gv-toolbar .tb-warn:hover  { color: #ffcc00; border: solid #ffcc00; }
-#gv-projects { height: 3fr; margin: 0; }
-#gv-detail   { height: 2fr; background: #020a05; border-top: solid #0a2518; }
+
+/* Main split layout */
+#gv-main-split { height: 1fr; }
+#gv-left-panel { width: 50%; border-right: solid #0a2518; }
+#gv-right-panel { width: 50%; }
+
+#gv-projects { height: 1fr; margin: 0; }
+#gv-activity { height: 6; background: #020a05; border-top: solid #0a2518; padding: 0 1; }
+#gv-activity-title { height: 1; color: #1a5030; padding: 0 1; }
+
+#gv-detail   { height: 100%; background: #020a05; }
 TabbedContent { background: #020a05; height: 100%; }
 TabPane       { background: #020a05; padding: 1 2; }
 Tab           { color: #1a5030; }
@@ -63,6 +73,7 @@ ContentTabs   { background: #020a05; border-bottom: solid #041a0c; }
 #gv-diff-log  { height: 1fr; background: #020408; }
 #gv-stash-log { height: 1fr; background: #020408; }
 #gv-tag-log   { height: 1fr; background: #020408; }
+#gv-graph-log { height: 1fr; background: #020408; }
 
 GitConfirmModal > Container {
     width: 60; height: auto; border: solid #ff4040;
@@ -117,6 +128,51 @@ def _all_projects() -> list[tuple[str, str]]:
         return [(p["name"], p.get("path", "")) for p in Database.get().all_projects()]
     except Exception:
         return []
+
+
+def _build_activity_heatmap(commits: list, days: int = 28) -> str:
+    """Build a compact activity heatmap from recent commits (2 rows x N cols)."""
+    counts: dict[str, int] = {}
+    for c in commits:
+        try:
+            day = c.date[:10]
+            counts[day] = counts.get(day, 0) + 1
+        except Exception:
+            pass
+
+    blocks = ["·", "▁", "▂", "▃", "▄", "▅", "▆", "█"]
+    cells: list[str] = []
+    today = datetime.now().date()
+    for i in range(days - 1, -1, -1):
+        d = (today - timedelta(days=i)).isoformat()
+        n = counts.get(d, 0)
+        idx = min(len(blocks) - 1, n * 2) if n else 0
+        if n == 0:
+            cells.append(f"[#0a2010]{blocks[0]}[/]")
+        elif n < 3:
+            cells.append(f"[#1a5030]{blocks[idx]}[/]")
+        elif n < 6:
+            cells.append(f"[#2a8050]{blocks[idx]}[/]")
+        else:
+            cells.append(f"[#00ff88]{blocks[idx]}[/]")
+    return "".join(cells)
+
+
+def _build_branch_graph(branches) -> list[str]:
+    """Build a simple ASCII branch topology visualization."""
+    lines = []
+    for b in branches[:12]:
+        head_mark = "●" if b.is_head else "○"
+        color = "#00ff88" if b.is_head else "#2a6040"
+        ab = ""
+        if b.ahead:  ab += f" [#00ff88]↑{b.ahead}[/]"
+        if b.behind: ab += f" [#ff4040]↓{b.behind}[/]"
+        up = f" [#1a5030]→ {b.upstream}[/]" if b.upstream else ""
+        lines.append(
+            f"  [{color}]{head_mark} {b.name}[/]{up}{ab}"
+            f"  [dim]{b.last_msg[:35]}[/]"
+        )
+    return lines
 
 
 # ─── Modals ───────────────────────────────────────────────────────────────────
@@ -259,55 +315,73 @@ class GitInfoView(Vertical):
         self._sel_st:   RepoStatus | None = None
 
     def compose(self) -> ComposeResult:
-        yield Static("◈  GIT  ·  repository manager", id="gv-header")
+        # ── Header ──
+        yield Static("◈  GIT DASHBOARD  ·  repository control center", id="gv-header")
+
+        # ── Global stats bar ──
         with Horizontal(id="gv-stats"):
-            for id_, lbl in [("gvs-total","REPOS"),("gvs-clean","CLEAN"),
-                              ("gvs-dirty","DIRTY"),("gvs-norepo","NO GIT"),
-                              ("gvs-staged","STAGED")]:
+            for id_, lbl in [
+                ("gvs-total",  "REPOS"),
+                ("gvs-clean",  "CLEAN"),
+                ("gvs-dirty",  "DIRTY"),
+                ("gvs-norepo", "NO GIT"),
+                ("gvs-staged", "STAGED"),
+                ("gvs-commits","COMMITS (sel)"),
+                ("gvs-branch", "BRANCH (sel)"),
+            ]:
                 with Vertical(classes="gv-stat"):
                     yield Static("", id=id_, classes="gv-stat-val")
                     yield Static(lbl, classes="gv-stat-lbl")
+
+        # ── Toolbar ──
         with Horizontal(id="gv-toolbar"):
             yield Button("⟳ REFRESH",    id="gv_refresh")
             yield Button("⊕ INIT",       id="gv_init")
-            yield Button("+ STAGE",      id="gv_stage")
+            yield Button("+ STAGE ALL",  id="gv_stage")
             yield Button("− UNSTAGE",    id="gv_unstage")
             yield Button("✔ COMMIT",     id="gv_commit")
             yield Button("⌥ BRANCH",    id="gv_branch")
             yield Button("◷ TAG",       id="gv_tag")
             yield Button("≡ STASH",     id="gv_stash")
-            yield Button("↑ STASH POP", id="gv_stash_pop")
+            yield Button("↑ POP",       id="gv_stash_pop")
             yield Button("↺ REVERT",    id="gv_revert",  classes="tb-warn")
             yield Button("⇤ RESET",     id="gv_reset",   classes="tb-warn")
             yield Button("✕ DISCARD",   id="gv_discard", classes="tb-danger")
-        yield DataTable(id="gv-projects", cursor_type="row")
-        with Container(id="gv-detail"):
-            with TabbedContent(id="gv-tabs"):
-                with TabPane("STATUS",   id="tp-status"):
-                    yield ScrollableContainer(
-                        Static("[dim]select a project[/]", id="gv-status-body")
-                    )
-                with TabPane("LOG",      id="tp-log"):
-                    yield DataTable(id="gv-commit-table", cursor_type="row")
-                with TabPane("BRANCHES", id="tp-branches"):
-                    yield DataTable(id="gv-branch-table", cursor_type="row")
-                with TabPane("DIFF",     id="tp-diff"):
-                    yield RichLog(id="gv-diff-log",  highlight=True, markup=True)
-                with TabPane("STASH",    id="tp-stash"):
-                    yield RichLog(id="gv-stash-log", highlight=True, markup=True)
-                with TabPane("TAGS",     id="tp-tags"):
-                    yield RichLog(id="gv-tag-log",   highlight=True, markup=True)
+
+        # ── Main split: project list (left) + detail tabs (right) ──
+        with Horizontal(id="gv-main-split"):
+            with Vertical(id="gv-left-panel"):
+                yield DataTable(id="gv-projects", cursor_type="row")
+                # Activity heatmap strip
+                yield Static("─── ACTIVITY  (28d)", id="gv-activity-title")
+                yield Static("[dim]select a project to view activity[/]", id="gv-activity")
+
+            with Container(id="gv-detail"):
+                with TabbedContent(id="gv-tabs"):
+                    with TabPane("STATUS",   id="tp-status"):
+                        yield ScrollableContainer(
+                            Static("[dim]select a project[/]", id="gv-status-body")
+                        )
+                    with TabPane("GRAPH",    id="tp-graph"):
+                        yield RichLog(id="gv-graph-log",  highlight=True, markup=True)
+                    with TabPane("LOG",      id="tp-log"):
+                        yield DataTable(id="gv-commit-table", cursor_type="row")
+                    with TabPane("BRANCHES", id="tp-branches"):
+                        yield RichLog(id="gv-branch-log", highlight=True, markup=True)
+                    with TabPane("DIFF",     id="tp-diff"):
+                        yield RichLog(id="gv-diff-log",  highlight=True, markup=True)
+                    with TabPane("STASH",    id="tp-stash"):
+                        yield RichLog(id="gv-stash-log", highlight=True, markup=True)
+                    with TabPane("TAGS",     id="tp-tags"):
+                        yield RichLog(id="gv-tag-log",   highlight=True, markup=True)
 
     def on_mount(self) -> None:
         self.query_one("#gv-projects", DataTable).add_columns(
             "PROJECT","BRANCH","STATUS","S","M","?","!",
-            "LAST COMMIT","AUTHOR","DATE","TAG","REMOTE",
+            "LAST COMMIT","DATE","TAG",
         )
         self.query_one("#gv-commit-table", DataTable).add_columns(
             "HASH","MESSAGE","AUTHOR","DATE","REFS",
-        )
-        self.query_one("#gv-branch-table", DataTable).add_columns(
-            "BRANCH","HEAD","UPSTREAM","↑","↓","LAST COMMIT",
         )
         self._load_all()
 
@@ -320,16 +394,25 @@ class GitInfoView(Vertical):
         self._render_table(); self._render_stats()
 
     def _render_stats(self) -> None:
-        sv = self._statuses.values()
+        sv = list(self._statuses.values())
+        sel_commits = "—"
+        sel_branch  = "—"
+        if self._sel_st and self._sel_st.is_repo:
+            sel_branch  = self._sel_st.branch
+            logs = commit_log(self._sel_path or "", 999)
+            sel_commits = str(len(logs))
+
         vals = {
-            "gvs-total":  len(sv),
-            "gvs-clean":  sum(1 for s in sv if s.is_repo and s.is_clean),
-            "gvs-dirty":  sum(1 for s in sv if s.is_repo and not s.is_clean),
-            "gvs-norepo": sum(1 for s in sv if not s.is_repo),
-            "gvs-staged": sum(len(s.staged) for s in sv),
+            "gvs-total":   str(len(sv)),
+            "gvs-clean":   str(sum(1 for s in sv if s.is_repo and s.is_clean)),
+            "gvs-dirty":   str(sum(1 for s in sv if s.is_repo and not s.is_clean)),
+            "gvs-norepo":  str(sum(1 for s in sv if not s.is_repo)),
+            "gvs-staged":  str(sum(len(s.staged) for s in sv)),
+            "gvs-commits": sel_commits,
+            "gvs-branch":  sel_branch,
         }
         for id_, val in vals.items():
-            try: self.query_one(f"#{id_}", Static).update(str(val))
+            try: self.query_one(f"#{id_}", Static).update(val)
             except Exception: pass
 
     def _render_table(self) -> None:
@@ -348,11 +431,9 @@ class GitInfoView(Vertical):
                 Text(str(len(st.unstaged)),  style="#ffcc00" if st.unstaged  else "#1a4028"),
                 Text(str(len(st.untracked)), style="#ff8040" if st.untracked else "#1a4028"),
                 Text(str(len(st.conflicts)), style="#ff4040" if st.conflicts else "#1a4028"),
-                Text(f"{lc.short} {lc.msg[:32]}", style="#4a6a58") if lc else Text("—", style="#1a5030"),
-                Text(lc.author[:16] if lc else "—", style="#2a6040"),
-                Text(lc.date[:10]   if lc else "—", style="#1a4030"),
+                Text(f"{lc.short} {lc.msg[:28]}", style="#4a6a58") if lc else Text("—", style="#1a5030"),
+                Text(lc.date[:10] if lc else "—", style="#1a4030"),
                 Text(st.nearest_tag or "—", style="#505030"),
-                Text(", ".join(st.remotes) if st.remotes else "—", style="#1a5030"),
             )
 
     # ── Row selection ─────────────────────────────────────────────────────
@@ -368,11 +449,14 @@ class GitInfoView(Vertical):
         if not st: return
         self._sel_st = st; self._sel_path = st.path
         self._render_status(st)
+        self._render_graph(st.path)
         self._render_log(st.path)
-        self._render_branches(st.path)
+        self._render_branches_rich(st.path)
         self._render_diff(st)
         self._render_stash(st.path)
         self._render_tags(st.path)
+        self._render_activity(st.path)
+        self._render_stats()
 
     # ── Tab renderers ─────────────────────────────────────────────────────
 
@@ -399,6 +483,8 @@ class GitInfoView(Vertical):
             lines.append(f"  [dim]{st.path}[/]")
             if st.remotes:
                 lines.append(f"  [#1a5030]remotes:[/]  {', '.join(st.remotes)}")
+            if st.stash_count:
+                lines.append(f"  [#1a5030]stash:[/]  {st.stash_count} stash(es)")
             lines.append("")
             lc = st.last_commit
             if lc:
@@ -422,17 +508,56 @@ class GitInfoView(Vertical):
             _sec(st.untracked, "UNTRACKED", "#ff8040", "?")
             _sec(st.conflicts, "CONFLICTS", "#ff4040", "!")
             if st.is_clean: lines.append("  [#00ff88]●  working tree clean[/]")
-            if st.stash_count: lines.append(f"  [#1a5030]STASH[/]  {st.stash_count} stash(es)")
             if st.error: lines.append(f"\n  [#ff4040]error: {st.error}[/]")
 
         try: self.query_one("#gv-status-body", Static).update("\n".join(lines))
         except Exception: pass
 
+    def _render_graph(self, path: str) -> None:
+        """Render pseudo commit graph in the GRAPH tab."""
+        log = self.query_one("#gv-graph-log", RichLog); log.clear()
+        if not path: log.write("[dim]  no repository[/dim]"); return
+
+        commits = commit_log(path, 30)
+        if not commits:
+            log.write("[dim]  no commits[/dim]"); return
+
+        branches = list_branches(path)
+        branch_names = [b.name for b in branches]
+
+        log.write(f"[bold #00ff88]  COMMIT GRAPH  ({len(commits)} commits)[/bold #00ff88]\n")
+
+        # Draw a simplified linear graph with branch markers
+        for i, c in enumerate(commits):
+            connector = "│" if i < len(commits) - 1 else "╵"
+            node = "●" if i == 0 else "○"
+            node_color = "#00ff88" if i == 0 else "#2a6040"
+
+            # Check if commit refs match branch names
+            ref_badges = ""
+            if c.refs:
+                for ref_part in c.refs.split(", "):
+                    ref_part = ref_part.strip()
+                    if "HEAD" in ref_part:
+                        ref_badges += f" [bold #00ff88]◈ HEAD[/]"
+                    elif any(b in ref_part for b in branch_names):
+                        ref_badges += f" [#2a8050]⊸ {ref_part}[/]"
+                    elif ref_part.startswith("tag:"):
+                        ref_badges += f" [#505030]◷ {ref_part[4:]}[/]"
+
+            log.write(
+                f"  [{node_color}]{node}[/] [#4a9060]{c.short}[/]{ref_badges}  "
+                f"[#a0ffb0]{c.msg[:45]}[/]"
+            )
+            log.write(
+                f"  [{node_color}]{connector}[/]   [dim]{c.author[:18]}  ·  {c.date}[/]"
+            )
+
     def _render_log(self, path: str) -> None:
         dt = self.query_one("#gv-commit-table", DataTable); dt.clear()
         if not path: return
         self._commit_list: list = []
-        for c in commit_log(path, 40):
+        for c in commit_log(path, 50):
             self._commit_list.append(c)
             dt.add_row(
                 Text(c.short,         style="#4a9060"),
@@ -442,18 +567,46 @@ class GitInfoView(Vertical):
                 Text(c.refs[:28] if c.refs else "—", style="#505030"),
             )
 
-    def _render_branches(self, path: str) -> None:
-        dt = self.query_one("#gv-branch-table", DataTable); dt.clear()
-        if not path: return
-        for b in list_branches(path):
-            dt.add_row(
-                Text(b.name, style="bold #a0ffb0" if b.is_head else "#4a9060"),
-                Text("◈ HEAD", style="#00ff88") if b.is_head else Text(""),
-                Text(b.upstream or "—", style="#1a5030"),
-                Text(str(b.ahead)  if b.ahead  else "—", style="#00ff88"),
-                Text(str(b.behind) if b.behind else "—", style="#ff4040"),
-                Text(b.last_msg[:44], style="#2a6040"),
-            )
+    def _render_branches_rich(self, path: str) -> None:
+        """Enhanced branch view with topology in RichLog."""
+        log = self.query_one("#gv-branch-log", RichLog); log.clear()
+        if not path: log.write("[dim]  no repository[/dim]"); return
+
+        branches = list_branches(path)
+        if not branches:
+            log.write("[dim]  no branches[/dim]"); return
+
+        log.write(f"[bold #00ff88]  BRANCHES  ({len(branches)})[/bold #00ff88]\n")
+        for line in _build_branch_graph(branches):
+            log.write(line)
+
+        # Ahead/behind summary
+        has_tracking = [b for b in branches if b.upstream]
+        if has_tracking:
+            log.write("")
+            log.write("[bold #1a5030]  TRACKING[/bold #1a5030]")
+            for b in has_tracking:
+                s = f"  [#2a6040]{b.name}[/]  [dim]→ {b.upstream}[/]"
+                if b.ahead:  s += f"  [#00ff88]↑ {b.ahead} ahead[/]"
+                if b.behind: s += f"  [#ff4040]↓ {b.behind} behind[/]"
+                if not b.ahead and not b.behind: s += "  [dim]in sync[/]"
+                log.write(s)
+
+    def _render_activity(self, path: str) -> None:
+        """Render commit activity heatmap strip."""
+        try:
+            heatmap_w = self.query_one("#gv-activity", Static)
+            if not path:
+                heatmap_w.update("[dim]no repository[/]"); return
+            commits = commit_log(path, 300)
+            heat = _build_activity_heatmap(commits, 28)
+            # Add labels
+            today = datetime.now()
+            four_w = (today - timedelta(days=27)).strftime("%b %d")
+            line = f"[dim]{four_w}[/]  {heat}  [dim]today[/]"
+            heatmap_w.update(line)
+        except Exception:
+            pass
 
     def _render_diff(self, st: RepoStatus) -> None:
         log = self.query_one("#gv-diff-log", RichLog); log.clear()
@@ -466,14 +619,16 @@ class GitInfoView(Vertical):
             for d in s:
                 ins = f"[#00ff88]+{d.insertions}[/]" if d.insertions else ""
                 dls = f"[#ff4040]-{d.deletions}[/]"  if d.deletions  else ""
-                log.write(f"  [#00ff88]S[/]  {d.path}  {ins}  {dls}")
+                bar = "█" * min(20, d.insertions // 2 if d.insertions else 0)
+                log.write(f"  [#00ff88]S[/]  {d.path}  {ins}  {dls}  [#00ff88]{bar}[/]")
             log.write("")
         if u:
             log.write(f"[bold #ffcc00]  UNSTAGED  ({len(u)} files)[/bold #ffcc00]")
             for d in u:
                 ins = f"[#00ff88]+{d.insertions}[/]" if d.insertions else ""
                 dls = f"[#ff4040]-{d.deletions}[/]"  if d.deletions  else ""
-                log.write(f"  [#ffcc00]M[/]  {d.path}  {ins}  {dls}")
+                bar = "█" * min(20, d.insertions // 2 if d.insertions else 0)
+                log.write(f"  [#ffcc00]M[/]  {d.path}  {ins}  {dls}  [#ffcc00]{bar}[/]")
         if not s and not u: log.write("[dim]  no changes to diff[/dim]")
 
     def _render_stash(self, path: str) -> None:
@@ -501,9 +656,12 @@ class GitInfoView(Vertical):
             st = repo_status(self._sel_path)
             self._statuses[self._sel_name] = st; self._sel_st = st
             self._render_table(); self._render_stats()
-            self._render_status(st); self._render_log(self._sel_path)
-            self._render_branches(self._sel_path); self._render_diff(st)
-            self._render_stash(self._sel_path);    self._render_tags(self._sel_path)
+            self._render_status(st); self._render_graph(self._sel_path)
+            self._render_log(self._sel_path)
+            self._render_branches_rich(self._sel_path)
+            self._render_diff(st)
+            self._render_stash(self._sel_path); self._render_tags(self._sel_path)
+            self._render_activity(self._sel_path)
 
     @on(Button.Pressed, "#gv_refresh")
     def do_refresh(self, _): self._load_all(); self.notify("Refreshed.", severity="information")

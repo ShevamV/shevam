@@ -365,7 +365,15 @@ class PluginEngine:
                         and attr.plugin_id):
                     return attr()
         except Exception as e:
+            import traceback
+            detail = traceback.format_exc()
             self._errors[name] = str(e)
+            try:
+                from shevam.error_log import log_error
+                log_error("plugin_engine", f"failed to load plugin '{name}'",
+                          detail=detail)
+            except Exception:
+                pass
         return None
 
     def _load_from_entrypoint(self, name: str, ep: Any) -> ShevamPlugin | None:
@@ -374,7 +382,15 @@ class PluginEngine:
             if isinstance(cls, type) and issubclass(cls, ShevamPlugin):
                 return cls()
         except Exception as e:
+            import traceback
+            detail = traceback.format_exc()
             self._errors[name] = str(e)
+            try:
+                from shevam.error_log import log_error
+                log_error("plugin_engine", f"failed to load entrypoint plugin '{name}'",
+                          detail=detail)
+            except Exception:
+                pass
         return None
 
     # ── Enabled set ────────────────────────────────────────────────────────
@@ -417,7 +433,16 @@ class PluginEngine:
                     plugin.load()
                     self._loaded[plugin.plugin_id or name] = plugin
                 except Exception as e:
+                    import traceback as _tb
+                    _det = _tb.format_exc()
                     self._errors[name] = f"load() failed: {e}"
+                    try:
+                        from shevam.error_log import log_error
+                        log_error("plugin_engine",
+                                  f"plugin '{name}' load() raised: {e}",
+                                  detail=_det)
+                    except Exception:
+                        pass
 
     def loaded(self) -> dict[str, ShevamPlugin]:
         return dict(self._loaded)

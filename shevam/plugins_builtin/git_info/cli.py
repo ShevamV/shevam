@@ -377,3 +377,211 @@ def cmd_push(
     """Push to remote."""
     ok, msg = git_push(_resolve(target), remote, branch or "", set_upstream)
     (_ok if ok else _err)(msg)
+
+
+# ── graph ──────────────────────────────────────────────────────────────────────
+@cli_app.command("graph")
+def cmd_graph(
+    target: str = typer.Argument(".", help="Project name or path"),
+    limit:  int = typer.Option(20, "-n"),
+) -> None:
+    """Pseudo commit graph with branch markers."""
+    from datetime import datetime, timedelta
+    path    = _resolve(target)
+    commits = commit_log(path, limit)
+    branches = list_branches(path)
+    branch_names = {b.name for b in branches}
+
+    if not commits:
+        console.print("[dim]no commits[/]"); return
+
+    console.print(f"\n[bold cyan]commit graph · {target}[/]  [dim]({len(commits)} commits)[/]\n")
+
+    for i, c in enumerate(commits):
+        is_last  = i == len(commits) - 1
+        node     = "●" if i == 0 else "○"
+        ncol     = "bold green" if i == 0 else "cyan"
+        conn     = " " if is_last else "│"
+
+        ref_str = ""
+        if c.refs:
+            for part in c.refs.split(", "):
+                part = part.strip()
+                if "HEAD" in part:
+                    ref_str += f" [bold green](HEAD)[/]"
+                elif any(b in part for b in branch_names):
+                    ref_str += f" [yellow]({part})[/]"
+                elif part.startswith("tag:"):
+                    ref_str += f" [magenta]{part}[/]"
+
+        console.print(f"[{ncol}]{node}[/{ncol}] [cyan]{c.short}[/]{ref_str}  {c.msg[:60]}")
+        console.print(f"[dim]{conn}[/] [dim]  {c.author[:20]}  ·  {c.date}[/]")
+
+    console.print()
+
+
+# ── summary ────────────────────────────────────────────────────────────────────
+@cli_app.command("summary")
+def cmd_summary(
+    target: str = typer.Argument(".", help="Project name or path"),
+) -> None:
+    """Rich project git summary panel."""
+    from datetime import datetime, timedelta
+    path = _resolve(target)
+    st   = repo_status(path)
+
+    if not st.is_repo:
+        console.print(Panel(
+            f"[dim]{path}[/]\n\n[bold red]✕  Not a git repository[/]",
+            title=f"◈ {target}", border_style="red")); return
+
+    commits = commit_log(path, 100)
+    branches = list_branches(path)
+    tags = git_tag_list(path)
+
+    # Activity heatmap (14d)
+    counts: dict[str, int] = {}
+    for c in commits:
+        try: counts[c.date[:10]] = counts.get(c.date[:10], 0) + 1
+        except Exception: pass
+    blocks = ["·", "▁", "▂", "▄", "▆", "█"]
+    today = datetime.now().date()
+    heat_cells = []
+    for i in range(13, -1, -1):
+        d = (today - timedelta(days=i)).isoformat()
+        n = counts.get(d, 0)
+        idx = min(len(blocks)-1, n * 2)
+        heat_cells.append(blocks[idx] if n else "·")
+    heat = "".join(heat_cells)
+
+    # Authors stat
+    author_counts: dict[str, int] = {}
+    for c in commits:
+        author_counts[c.author] = author_counts.get(c.author, 0) + 1
+    top_authors = sorted(author_counts.items(), key=lambda x: -x[1])[:3]
+
+    # Build panel
+    sc_map = {"clean": "green", "not a repo": "dim", "error": "red"}
+    sc = next((v for k, v in sc_map.items() if k in st.status_label), "yellow")
+
+    ab = ""
+    if st.upstream:
+        p = []
+        if st.ahead:  p.append(f"[green]↑{st.ahead}[/]")
+        if st.behind: p.append(f"[red]↓{st.behind}[/]")
+        ab = "  " + " ".join(p) if p else "  [dim]in sync[/]"
+
+    lines = [
+        f"[bold green]{st.branch}[/]"
+        + (f"  [dim]→ {st.upstream}[/]{ab}" if st.upstream else "")
+        + f"  [{sc}]{st.status_label}[/{sc}]"
+        + (f"  [dim]tag: {st.nearest_tag}[/]" if st.nearest_tag else ""),
+        f"[dim]{path}[/]",
+        "",
+        f"[bold]COMMITS[/]  {len(commits)}    [bold]BRANCHES[/]  {len(branches)}    "
+        f"[bold]TAGS[/]  {len(tags)}    [bold]STASH[/]  {st.stash_count}",
+        "",
+        f"[bold]ACTIVITY (14d)[/]  {heat}",
+        "",
+    ]
+
+    if top_authors:
+        lines.append("[bold]TOP AUTHORS[/]")
+        for auth, cnt in top_authors:
+            bar = "█" * min(20, cnt // max(1, len(commits) // 20))
+            lines.append(f"  {auth[:20]:<20}  {cnt:>4} commits  [green]{bar}[/]")
+        lines.append("")
+
+    lc = st.last_commit
+    if lc:
+        lines += [
+            f"[bold]LAST COMMIT[/]  [cyan]{lc.short}[/]  {lc.msg}",
+            f"[dim]by {lc.author}  ·  {lc.date}[/]",
+        ]
+
+    if not st.is_clean:
+        parts = []
+        if st.staged:    parts.append(f"[green]+{len(st.staged)} staged[/]")
+        if st.unstaged:  parts.append(f"[yellow]~{len(st.unstaged)} modified[/]")
+        if st.untracked: parts.append(f"[#ff8040]?{len(st.untracked)} untracked[/]")
+        if st.conflicts: parts.append(f"[red]!{len(st.conflicts)} conflicts[/]")
+        lines += ["", "[bold]CHANGES[/]  " + "  ".join(parts)]
+
+    border = "green" if st.is_clean else "yellow"
+    console.print(Panel("\n".join(lines), title=f"◈ git summary · {target}",
+                        border_style=border))
+
+
+# ── cherry-pick ────────────────────────────────────────────────────────────────
+@cli_app.command("cherry-pick")
+def cmd_cherry_pick(
+    target: str = typer.Argument(".", help="Project name or path"),
+    commit: str = typer.Argument(..., help="Commit hash to cherry-pick"),
+) -> None:
+    """Cherry-pick a commit into current branch."""
+    from .git_core import _run
+    path = _resolve(target)
+    ok, out = _run("cherry-pick", commit, cwd=path)
+    (_ok if ok else _err)(out or f"Cherry-picked {commit[:7]}")
+    if not ok: raise typer.Exit(1)
+
+
+# ── whoami ─────────────────────────────────────────────────────────────────────
+@cli_app.command("whoami")
+def cmd_whoami(
+    target: str = typer.Argument(".", help="Project name or path"),
+) -> None:
+    """Show git user.name and user.email for this repo."""
+    from .git_core import _run
+    path = _resolve(target)
+    ok1, name  = _run("config", "user.name",  cwd=path)
+    ok2, email = _run("config", "user.email", cwd=path)
+    console.print(Panel(
+        f"[bold]name[/]   {name  or '[dim]not set[/]'}\n"
+        f"[bold]email[/]  {email or '[dim]not set[/]'}",
+        title="◈ git identity", border_style="cyan",
+    ))
+
+
+# ── clean ──────────────────────────────────────────────────────────────────────
+@cli_app.command("clean")
+def cmd_clean(
+    target: str  = typer.Argument(".", help="Project name or path"),
+    dry_run: bool = typer.Option(False, "-n", "--dry-run"),
+    force:   bool = typer.Option(False, "-f", "--force"),
+) -> None:
+    """Remove untracked files (git clean)."""
+    from .git_core import _run
+    path = _resolve(target)
+    if dry_run:
+        ok, out = _run("clean", "-nd", cwd=path)
+        console.print(out or "[dim]nothing to clean[/]"); return
+    if not force:
+        st = repo_status(path)
+        if not st.untracked:
+            console.print("[dim]no untracked files[/]"); return
+        console.print("[bold]Untracked files:[/]")
+        for fc in st.untracked: console.print(f"  [#ff8040]?[/] {fc.path}")
+        if not Confirm.ask("  [red]Remove all untracked?[/]", console=console, default=False):
+            console.print("[dim]Aborted.[/]"); raise typer.Exit()
+    ok, out = _run("clean", "-fd", cwd=path)
+    (_ok if ok else _err)(out or "Cleaned")
+    if not ok: raise typer.Exit(1)
+
+
+# ── show (show a single commit) ────────────────────────────────────────────────
+@cli_app.command("show")
+def cmd_show(
+    target: str = typer.Argument(".", help="Project name or path"),
+    ref:    str = typer.Argument("HEAD", help="Commit ref to show"),
+) -> None:
+    """Show details of a specific commit."""
+    from .git_core import _run
+    path = _resolve(target)
+    ok, out = _run(
+        "show", "--stat", "--format=fuller", ref,
+        cwd=path, timeout=10,
+    )
+    if not ok:
+        _err(out); raise typer.Exit(1)
+    console.print(Panel(out[:3000], title=f"◈ git show {ref}", border_style="cyan"))

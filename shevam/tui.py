@@ -133,11 +133,22 @@ ConfirmModal Horizontal { height: auto; align: center middle; }
 ConfirmModal Button { margin: 0 1; }
 
 /* Form modal — scrollable */
-ProjectFormScreen > Vertical {
-    width: 70; height: 85%;
-    border: solid #00ff88; background: #020a05;
+ProjectFormScreen {
+    align: center middle;
+    background: rgba(2,4,8,0.88);
 }
-.form-scroll { height: 1fr; padding: 1 2; }
+ProjectFormScreen > Vertical {
+    width: 72; height: 88%;
+    border: solid #00ff88; background: #020a05;
+    layout: vertical;
+}
+.form-scroll {
+    height: 1fr;
+    padding: 0 2 1 2;
+    overflow-y: auto;
+    scrollbar-color: #0a3020 #020408;
+    scrollbar-size: 1 1;
+}
 .form-title {
     color: #00ff88; text-style: bold;
     border-bottom: solid #0a3020; padding: 1 2;
@@ -148,7 +159,10 @@ Input { background: #030d07; border: solid #0a3020; color: #a0ffb0; }
 Input:focus { border: solid #00ff88; color: #00ff88; }
 Select { background: #030d07; border: solid #0a3020; color: #a0ffb0; }
 Select:focus { border: solid #00ff88; }
-.btn-row { margin-top: 2; align: right middle; height: 3; padding: 0 2; }
+.btn-row {
+    margin-top: 0; align: right middle; height: 3;
+    padding: 0 2; border-top: solid #0a3020;
+}
 .btn-row Button { margin-left: 1; }
 Button.primary-btn { background: #041a0c; border: solid #00ff88; color: #00ff88; }
 Button.cancel-btn  { background: #030d07; border: solid #0a3020; color: #2a8050; }
@@ -360,6 +374,128 @@ class PluginsView(Vertical):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Log View (built into TUI — key 0)
+# ─────────────────────────────────────────────────────────────────────────────
+
+class LogView(Vertical):
+    """Live viewer for ~/.shevam/shevam.log"""
+
+    DEFAULT_CSS = """
+    LogView { padding: 0; background: #020408; }
+    #log-header {
+        height: 3; background: #020408; border-bottom: solid #0a2518;
+        padding: 0 2; content-align: left middle;
+        color: #00ff88; text-style: bold;
+    }
+    #log-toolbar {
+        height: 3; background: #020408; border-bottom: solid #041a0c;
+        padding: 0 1; align: left middle;
+    }
+    #log-toolbar Button {
+        height: 2; background: #030d07; border: solid #0a3020;
+        color: #2a8050; margin-right: 1;
+    }
+    #log-toolbar Button:hover { color: #00ff88; border: solid #00ff88; }
+    #log-toolbar .log-danger:hover { color: #ff4040; border: solid #ff4040; }
+    #log-table { height: 1fr; margin: 0; }
+    #log-detail {
+        height: 8; background: #030d07;
+        border-top: solid #0a2518; padding: 1 2; overflow-y: auto;
+    }
+    #log-path { color: #1a5030; padding: 0 2; height: 2; content-align: left middle; }
+    """
+
+    def compose(self) -> ComposeResult:
+        from .error_log import LOG_PATH
+        yield Static("◈  ERROR LOG  ·  ~/.shevam/shevam.log", id="log-header")
+        yield Static(f"  {LOG_PATH}", id="log-path")
+        with Horizontal(id="log-toolbar"):
+            yield Button("⟳ REFRESH",     id="log_refresh")
+            yield Button("⚠ ERRORS ONLY", id="log_errors")
+            yield Button("ℹ ALL LEVELS",  id="log_all")
+            yield Button("✕ CLEAR LOG",   id="log_clear", classes="log-danger")
+        yield DataTable(id="log-table", cursor_type="row")
+        yield Static("", id="log-detail")
+
+    def on_mount(self) -> None:
+        dt = self.query_one("#log-table", DataTable)
+        dt.add_columns("TIME", "LEVEL", "SOURCE", "MESSAGE")
+        self._filter: str | None = None
+        self._load()
+
+    def _load(self) -> None:
+        from .error_log import read_log
+        dt = self.query_one("#log-table", DataTable)
+        dt.clear()
+        self._log_entries: list = []
+        entries = read_log(limit=200, level=self._filter)
+        lvl_colors = {"ERROR": "#ff4040", "WARN": "#ffcc00", "INFO": "#2a8050"}
+        for i, e in enumerate(entries):
+            lvl   = e.get("level", "INFO")
+            color = lvl_colors.get(lvl, "#4a9060")
+            self._log_entries.append(e)
+            dt.add_row(
+                Text(e.get("ts","")[:19],    style="#1a4030"),
+                Text(lvl,                    style=color),
+                Text(e.get("source","")[:16],style="#2a6040"),
+                Text(e.get("msg","")[:80],   style="#a0ffb0" if lvl=="ERROR" else "#4a9060"),
+            )
+        if not entries:
+            dt.add_row("—","—","—", Text("no log entries", style="dim"))
+
+    @on(DataTable.RowHighlighted, "#log-table")
+    def row_hl(self, e: DataTable.RowHighlighted) -> None:
+        entries = getattr(self, "_log_entries", [])
+        idx = e.cursor_row
+        if idx < 0 or idx >= len(entries): return
+        entry  = entries[idx]
+        detail = entry.get("detail","").strip()
+        msg    = entry.get("msg","")
+        text   = (f"[bold]{msg}[/]\n\n[dim]{detail[:500]}[/]"
+                  if detail else f"[bold]{msg}[/]\n[dim](no detail)[/]")
+        try: self.query_one("#log-detail", Static).update(text)
+        except Exception: pass
+
+    @on(Button.Pressed, "#log_refresh")
+    def do_refresh(self, _) -> None: self._load(); self.notify("Refreshed.", severity="information")
+
+    @on(Button.Pressed, "#log_errors")
+    def do_errors(self, _) -> None: self._filter = "ERROR"; self._load()
+
+    @on(Button.Pressed, "#log_all")
+    def do_all(self, _)   -> None: self._filter = None;    self._load()
+
+    @on(Button.Pressed, "#log_clear")
+    def do_clear(self, _) -> None:
+        def confirmed(yes: bool) -> None:
+            if not yes: return
+            from .error_log import clear_log
+            clear_log(); self._load()
+            self.notify("Log cleared.", severity="warning")
+
+        class _Confirm(ModalScreen):
+            DEFAULT_CSS = """
+            _Confirm { align: center middle; background: rgba(2,4,8,0.88); }
+            _Confirm Container { width: 50; height: auto; border: solid #ff4040; background: #0a0404; padding: 1 2; }
+            _Confirm Label { width: 100%; text-align: center; color: #ff8080; margin-bottom: 1; }
+            _Confirm Horizontal { height: auto; align: center middle; }
+            _Confirm Button { margin: 0 1; }
+            """
+            def compose(self_c) -> ComposeResult:
+                with Container():
+                    yield Label("⚠  Clear the entire log file?")
+                    with Horizontal():
+                        yield Button("[ CLEAR ]",  id="qc_yes", classes="cancel-btn")
+                        yield Button("[ CANCEL ]", id="qc_no",  classes="primary-btn")
+            @on(Button.Pressed, "#qc_yes")
+            def yes(self_c, _): self_c.dismiss(True)
+            @on(Button.Pressed, "#qc_no")
+            def no(self_c, _):  self_c.dismiss(False)
+
+        self.app.push_screen(_Confirm(), confirmed)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Main App
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -369,6 +505,7 @@ class ShevamApp(App):
     BINDINGS = [
         Binding("1",  "goto_dash",     "Dashboard",  show=True),
         Binding("2",  "goto_projects", "Projects",   show=True),
+        Binding("8",  "goto_logs",     "Logs",       show=True),
         Binding("9",  "goto_plugins",  "Plugins",    show=True),
         Binding("a",  "add_project",   "Add",        show=True),
         Binding("d",  "remove_project","Delete",     show=True),
@@ -411,6 +548,7 @@ class ShevamApp(App):
                     yield Button(label, id=f"nav_plugin_{v['plugin_id']}_{vid}",
                                  classes="nav-btn nav-plugin")
 
+                yield Button("  08 · LOGS",      id="nav_logs",     classes="nav-btn nav-plugin")
                 yield Button("  09 · PLUGINS",    id="nav_plugins",  classes="nav-btn nav-plugin")
                 yield Static("", classes="nav-spacer")
                 yield Button("  ⊕  ADD",          id="nav_add",      classes="nav-btn")
@@ -468,6 +606,9 @@ class ShevamApp(App):
                     widget = v["factory"]()
                     widget.id = f"view-{v['view_id']}"   # type: ignore[attr-defined]
                     yield widget
+
+                # ── Log view ───────────────────────────────────────────
+                yield LogView(id="view-logs")
 
                 # ── Plugins management view ────────────────────────────
                 yield PluginsView(id="view-plugins")
@@ -534,7 +675,6 @@ class ShevamApp(App):
                 Text(r.get("status", "—"), style=c),
                 r.get("language") or "—",
                 (r.get("accessed_at", "") or "")[:16].replace("T", " "),
-                key=r["name"],
             )
 
     # ── Projects ──────────────────────────────────────────────────────────
@@ -543,8 +683,10 @@ class ShevamApp(App):
         dt.clear()
         sc = {"active": "#00ff88", "paused": "#ffcc00", "archived": "#2a8050", "completed": "#00ccff"}
         projects = self.manager.list_all()
+        self._project_rows: list[str] = []
         for p in projects:
             c = sc.get(p.status, "#4a9060")
+            self._project_rows.append(p.name)
             dt.add_row(
                 Text(p.name, style="bold #a0ffb0"),
                 p.project_type,
@@ -552,7 +694,6 @@ class ShevamApp(App):
                 p.language or "—", p.version,
                 (p.path or "—")[-28:],
                 (p.updated_at or "")[:10],
-                key=p.name,
             )
         self._status(f"{len(projects)} projects in registry")
 
@@ -590,9 +731,9 @@ class ShevamApp(App):
         for btn in self.query(".nav-btn").results(Button):
             btn.remove_class("active-nav")
         nav_map = {
-            "dash": "nav_dash", "projects": "nav_projects", "plugins": "nav_plugins"
+            "dash": "nav_dash", "projects": "nav_projects",
+            "logs": "nav_logs", "plugins": "nav_plugins",
         }
-        # built-in nav
         target_id = nav_map.get(view_id)
         if target_id:
             try:
@@ -613,6 +754,7 @@ class ShevamApp(App):
 
     def action_goto_dash(self)     -> None: self._load_dashboard(); self._switch("dash")
     def action_goto_projects(self) -> None: self._load_projects();  self._switch("projects")
+    def action_goto_logs(self)     -> None: self._switch("logs")
     def action_goto_plugins(self)  -> None: self._switch("plugins")
 
     def action_goto_plugin_view(self, view_id: str) -> None:
@@ -625,20 +767,23 @@ class ShevamApp(App):
     # ── Row selection ─────────────────────────────────────────────────────
     @on(DataTable.RowHighlighted, "#projects-table")
     def row_hl_projects(self, e: DataTable.RowHighlighted) -> None:
-        if e.row_key and e.row_key.value:
-            self._selected = str(e.row_key.value)
+        rows = getattr(self, "_project_rows", [])
+        idx  = e.cursor_row
+        if 0 <= idx < len(rows):
+            self._selected = rows[idx]
             self._show_detail(self._selected)
 
     @on(DataTable.RowHighlighted, "#recent-table")
     def row_hl_recent(self, e: DataTable.RowHighlighted) -> None:
-        if e.row_key and e.row_key.value:
-            self._selected = str(e.row_key.value)
+        pass  # recent table is display-only; no key needed
 
     # ── Nav button events ─────────────────────────────────────────────────
     @on(Button.Pressed, "#nav_dash")
     def nb_dash(self)     -> None: self.action_goto_dash()
     @on(Button.Pressed, "#nav_projects")
     def nb_projects(self) -> None: self.action_goto_projects()
+    @on(Button.Pressed, "#nav_logs")
+    def nb_logs(self)     -> None: self.action_goto_logs()
     @on(Button.Pressed, "#nav_plugins")
     def nb_plugins(self)  -> None: self.action_goto_plugins()
     @on(Button.Pressed, "#nav_add")
@@ -653,13 +798,14 @@ class ShevamApp(App):
     def nb_plugin(self, e: Button.Pressed) -> None:
         from .plugin_engine import tui_views
         btn_id = e.button.id or ""
+        if btn_id == "nav_plugins":
+            self.action_goto_plugins(); return
+        if btn_id == "nav_logs":
+            self.action_goto_logs(); return
         for v in tui_views.all():
-            expected = f"nav_plugin_{v['plugin_id']}_{v['view_id']}"
-            if btn_id == expected:
+            if btn_id == f"nav_plugin_{v['plugin_id']}_{v['view_id']}":
                 self._switch(v["view_id"])
                 return
-        if btn_id == "nav_plugins":
-            self.action_goto_plugins()
 
     # ── Toolbar buttons ───────────────────────────────────────────────────
     @on(Button.Pressed, "#tb_add")

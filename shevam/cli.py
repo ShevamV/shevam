@@ -361,6 +361,105 @@ def plugin_enable(
     _ok(f"Plugin '{plugin_id}' enabled.")
 
 
+# ── Error log commands ──────────────────────────────────────────────────────────
+
+log_app = typer.Typer(name="logs", help="View and manage the shevam error log")
+app.add_typer(log_app)
+
+
+@log_app.command("show")
+def logs_show(
+    limit:  int            = typer.Option(50,   "-n", help="Number of entries to show"),
+    level:  Optional[str]  = typer.Option(None, "-l", "--level",
+                                          help="Filter: ERROR | WARN | INFO"),
+    source: Optional[str]  = typer.Option(None, "-s", "--source",
+                                          help="Filter by source (e.g. git_info)"),
+    errors_only: bool      = typer.Option(False, "-e", "--errors",
+                                          help="Show only ERROR entries"),
+) -> None:
+    """Show recent entries from ~/.shevam/shevam.log."""
+    from .error_log import read_log, LOG_PATH
+    if errors_only:
+        level = "ERROR"
+    entries = read_log(limit=limit, level=level)
+    if source:
+        entries = [e for e in entries if e.get("source") == source]
+    if not entries:
+        console.print(f"[dim]No log entries found.  (log: {LOG_PATH})[/]")
+        return
+
+    level_styles = {"ERROR": "bold red", "WARN": "yellow", "INFO": "dim cyan"}
+    t = Table(
+        title=f"[bold cyan]shevam log[/]  [dim]({LOG_PATH})[/]",
+        border_style="cyan", header_style="bold cyan",
+        show_lines=False,
+    )
+    t.add_column("TIME",   style="dim",  width=20, no_wrap=True)
+    t.add_column("LEVEL",  width=7)
+    t.add_column("SOURCE", style="cyan", width=16, no_wrap=True)
+    t.add_column("MESSAGE")
+
+    for e in entries:
+        lvl   = e.get("level", "INFO")
+        style = level_styles.get(lvl, "white")
+        t.add_row(
+            e.get("ts", ""),
+            Text(lvl, style=style),
+            e.get("source", ""),
+            e.get("msg", ""),
+        )
+    console.print(t)
+
+    # Print detail for any errors
+    errors = [e for e in entries if e.get("level") == "ERROR" and e.get("detail")]
+    if errors and not level and not errors_only:
+        console.print(f"\n[dim]{len(errors)} error(s) have detail — run [bold]shevam logs detail[/] to expand[/]")
+
+
+@log_app.command("detail")
+def logs_detail(
+    limit:  int           = typer.Option(10,   "-n", help="How many error entries"),
+    source: Optional[str] = typer.Option(None, "-s", help="Filter by source"),
+) -> None:
+    """Show full stack traces for recent ERROR entries."""
+    from .error_log import read_log
+    entries = read_log(limit=200, level="ERROR")
+    if source:
+        entries = [e for e in entries if e.get("source") == source]
+    entries = entries[:limit]
+    if not entries:
+        console.print("[dim]No error entries.[/]"); return
+
+    for e in entries:
+        console.print(Panel(
+            f"[dim]{e.get('detail') or '(no detail)'}[/]",
+            title=f"[bold red]{e.get('ts','')}[/]  [red]{e.get('source','')}[/]  "
+                  f"[white]{e.get('msg','')}[/]",
+            border_style="red",
+        ))
+
+
+@log_app.command("clear")
+def logs_clear(
+    force: bool = typer.Option(False, "-f", "--force", help="Skip confirmation"),
+) -> None:
+    """Clear the shevam log file."""
+    from .error_log import clear_log, LOG_PATH
+    if not force:
+        from rich.prompt import Confirm
+        if not Confirm.ask(f"  Clear {LOG_PATH}?", console=console, default=False):
+            console.print("[dim]Aborted.[/]"); raise typer.Exit()
+    clear_log()
+    _ok(f"Log cleared: {LOG_PATH}")
+
+
+@log_app.command("path")
+def logs_path() -> None:
+    """Print the log file path."""
+    from .error_log import LOG_PATH
+    console.print(str(LOG_PATH))
+
+
 # ── Module mode: shevam -m <plugin_id> <cmd> ──────────────────────────────────
 
 @app.callback(invoke_without_command=True)
