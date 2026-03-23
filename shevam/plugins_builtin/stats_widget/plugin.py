@@ -11,10 +11,10 @@ class StatsWidgetPlugin(ShevamPlugin):
         from shevam.plugin_engine import dashboard_widgets
         dashboard_widgets.register(
             plugin_id="stats_widget",
-            label="PROJECT BREAKDOWN",
+            label="TOOLSTACK COMPARISON & ACTIVITY",
             factory=self._make_widget,
             position="bottom",
-            height=9,
+            height=18,
         )
         try:
             from shevam.plugins_builtin.stats_widget.cli import cli_app
@@ -28,6 +28,11 @@ class StatsWidgetPlugin(ShevamPlugin):
     def _make_widget():
         from shevam.plugins_builtin.stats_widget.widget import StatsWidget
         return StatsWidget()
+
+    @staticmethod
+    def _make_compare_widget():
+        from shevam.plugins_builtin.stats_widget.tool_compare import ToolstackCompareWidget
+        return ToolstackCompareWidget()
 
     def _on_remove(self, context: dict) -> None:
         import json

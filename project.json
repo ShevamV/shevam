@@ -1,0 +1,29 @@
+{
+  "name": "shevam",
+  "description": "shevam project manager",
+  "path": "E:\\D2L SHEVAM DRIVE\\shevam_drive\\Shevam_Current_Working\\Python\\NOT COMPLETED\\shevam\\shevam",
+  "project_type": "service",
+  "status": "active",
+  "tags": [
+    "shevam",
+    "tool",
+    "ppm",
+    "project manager",
+    "package manager",
+    "dashboard"
+  ],
+  "language": "python",
+  "version": "0.1.0",
+  "author": "ShevamV",
+  "repo_url": "",
+  "notes": "shevam project manager",
+  "scripts": {},
+  "toolstack": [
+    "sql",
+    "textual",
+    "python",
+    "git"
+  ],
+  "created_at": "",
+  "updated_at": "2026-03-22T00:18:59"
+}

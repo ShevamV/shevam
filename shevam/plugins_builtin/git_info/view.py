@@ -4,6 +4,8 @@ Full git dashboard with activity heatmap, commit graph, branch topology.
 """
 from __future__ import annotations
 
+import os
+import subprocess
 from datetime import datetime, timedelta
 from textual.app import ComposeResult
 from textual.containers import Container, Horizontal, Vertical, ScrollableContainer
@@ -42,16 +44,20 @@ GIT_CSS = """
 .gv-stat-val { color: #00ff88; text-style: bold; }
 .gv-stat-lbl { color: #1a5030; }
 #gv-toolbar {
-    height: 3; background: #020408; border-bottom: solid #041a0c;
+    height: 5; background: #020408; border-bottom: solid #041a0c;
     padding: 0 1; align: left middle; overflow-x: auto;
 }
 #gv-toolbar Button {
-    height: 2; background: #030d07; border: solid #0a3020;
-    color: #2a8050; margin-right: 1; min-width: 10;
+    height: 3; background: #030d07; border: solid #0a3020;
+    color: #40c070; margin: 0 1; width: auto; min-width: 12;
 }
-#gv-toolbar Button:hover    { color: #00ff88; border: solid #00ff88; }
+#gv-toolbar Button:hover    { color: #00ff88; border: solid #00ff88; background: #041a0c; }
 #gv-toolbar .tb-danger:hover{ color: #ff4040; border: solid #ff4040; }
 #gv-toolbar .tb-warn:hover  { color: #ffcc00; border: solid #ffcc00; }
+#gv-toolbar .tb-info { color: #00ffff; border: solid #008080; }
+#gv-toolbar .tb-info:hover { color: #80ffff; border: solid #00ffff; }
+#gv-toolbar .tb-ext { color: #bb88ff; border: solid #442266; }
+#gv-toolbar .tb-ext:hover { color: #ddccff; border: solid #bb88ff; }
 
 /* Main split layout */
 #gv-main-split { height: 1fr; }
@@ -75,20 +81,20 @@ ContentTabs   { background: #020a05; border-bottom: solid #041a0c; }
 #gv-tag-log   { height: 1fr; background: #020408; }
 #gv-graph-log { height: 1fr; background: #020408; }
 
-GitConfirmModal > Container {
+GitConfirmModal Container {
     width: 60; height: auto; border: solid #ff4040;
     background: #0a0404; padding: 1 2;
 }
 GitConfirmModal Label {
-    width: 100%; text-align: center; color: #ff8080; margin-bottom: 1;
+    width: 100%; text-align: center; color: #ff8080; margin: 0 0 1 0;
 }
 GitConfirmModal Horizontal { height: auto; align: center middle; }
 GitConfirmModal Button { margin: 0 1; }
 
-GitCommitModal > Vertical,
-GitBranchModal > Vertical,
-GitTagModal    > Vertical,
-GitInputModal  > Vertical {
+GitCommitModal Vertical,
+GitBranchModal Vertical,
+GitTagModal    Vertical,
+GitInputModal  Vertical {
     width: 66; height: auto; max-height: 90%;
     border: solid #00ff88; background: #020a05;
 }
@@ -97,7 +103,7 @@ GitInputModal  > Vertical {
     padding: 1 2; height: 3; content-align: left middle;
 }
 .gm-scroll { height: auto; max-height: 55vh; padding: 1 2; }
-.gm-label  { color: #1a5030; height: 1; margin-top: 1; }
+.gm-label  { color: #1a5030; height: 1; margin: 1 0; }
 .gm-staged {
     background: #030d07; border: solid #0a3020;
     height: auto; max-height: 8; padding: 0 1; overflow-y: auto;
@@ -318,21 +324,6 @@ class GitInfoView(Vertical):
         # ── Header ──
         yield Static("◈  GIT DASHBOARD  ·  repository control center", id="gv-header")
 
-        # ── Global stats bar ──
-        with Horizontal(id="gv-stats"):
-            for id_, lbl in [
-                ("gvs-total",  "REPOS"),
-                ("gvs-clean",  "CLEAN"),
-                ("gvs-dirty",  "DIRTY"),
-                ("gvs-norepo", "NO GIT"),
-                ("gvs-staged", "STAGED"),
-                ("gvs-commits","COMMITS (sel)"),
-                ("gvs-branch", "BRANCH (sel)"),
-            ]:
-                with Vertical(classes="gv-stat"):
-                    yield Static("", id=id_, classes="gv-stat-val")
-                    yield Static(lbl, classes="gv-stat-lbl")
-
         # ── Toolbar ──
         with Horizontal(id="gv-toolbar"):
             yield Button("⟳ REFRESH",    id="gv_refresh")
@@ -347,6 +338,23 @@ class GitInfoView(Vertical):
             yield Button("↺ REVERT",    id="gv_revert",  classes="tb-warn")
             yield Button("⇤ RESET",     id="gv_reset",   classes="tb-warn")
             yield Button("✕ DISCARD",   id="gv_discard", classes="tb-danger")
+            yield Button("📁 EXPLORER",  id="gv_explorer", classes="tb-ext")
+            yield Button("⌨ TERMINAL",  id="gv_terminal", classes="tb-ext")
+
+        # ── Global stats bar ──
+        with Horizontal(id="gv-stats"):
+            for id_, lbl in [
+                ("gvs-total",  "REPOS"),
+                ("gvs-clean",  "CLEAN"),
+                ("gvs-dirty",  "DIRTY"),
+                ("gvs-norepo", "NO GIT"),
+                ("gvs-staged", "STAGED"),
+                ("gvs-commits","COMMITS (sel)"),
+                ("gvs-branch", "BRANCH (sel)"),
+            ]:
+                with Vertical(classes="gv-stat"):
+                    yield Static("", id=id_, classes="gv-stat-val")
+                    yield Static(lbl, classes="gv-stat-lbl")
 
         # ── Main split: project list (left) + detail tabs (right) ──
         with Horizontal(id="gv-main-split"):
@@ -778,3 +786,37 @@ class GitInfoView(Vertical):
             GitConfirmModal(
                 f"DISCARD all changes in '{self._sel_name}'?  Cannot be undone."),
             confirmed)
+
+    @on(Button.Pressed, "#gv_explorer")
+    def do_explorer(self, _):
+        if self._need_sel(): return
+        try:
+            path = os.path.abspath(self._sel_path)
+            if os.name == "nt":
+                os.startfile(path)
+            elif os.name == "posix":
+                subprocess.Popen(["xdg-open", path])
+            else:
+                subprocess.Popen(["open", path])
+            self.notify(f"Opened explorer: {path}")
+        except Exception as e:
+            self.notify(f"Error opening explorer: {e}", severity="error")
+
+    @on(Button.Pressed, "#gv_terminal")
+    def do_terminal(self, _):
+        if self._need_sel(): return
+        try:
+            path = os.path.abspath(self._sel_path)
+            if os.name == "nt":
+                subprocess.Popen(["cmd", "/c", "start", "cmd"], cwd=path)
+            elif os.name == "posix":
+                # Try common terminals
+                for term in ["gnome-terminal", "konsole", "xfce4-terminal", "xterm"]:
+                    if subprocess.run(["which", term], capture_output=True).returncode == 0:
+                        subprocess.Popen([term], cwd=path)
+                        break
+            else:
+                subprocess.Popen(["open", "-a", "Terminal", path])
+            self.notify(f"Opened terminal in: {path}")
+        except Exception as e:
+            self.notify(f"Error opening terminal: {e}", severity="error")

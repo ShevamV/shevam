@@ -23,7 +23,7 @@ from .manager import (
     ProjectExistsError, ProjectFileNotFoundError,
     ProjectManager, ProjectNotFoundError,
 )
-from .models import Project, PROJECT_STATUSES, PROJECT_TYPES
+from .models import Project, PROJECT_STATUSES, PROJECT_TYPES, KNOWN_TOOLS
 from .tui import launch
 
 console     = Console()
@@ -106,10 +106,48 @@ def init(
     notes       = _ask("notes",    default="")
     tags        = [t.strip() for t in tags_raw.split(",") if t.strip()]
 
+    # ── Scripts (npm-style) ──────────────────────────────────────────────
+    console.print()
+    console.print("  [bold cyan]scripts[/]  [dim](name: command pairs — press Enter with no name to finish)[/]")
+    scripts: dict[str, str] = {}
+    # Suggest sensible defaults based on type
+    _script_defaults = {
+        "app":     [("start", "python main.py"), ("dev", "python main.py --dev")],
+        "service": [("start", "python server.py"), ("stop", "")],
+        "script":  [("run", f"python {dir_path.name}.py")],
+        "library": [("test", "pytest"), ("build", "python -m build")],
+        "tool":    [("run", ""), ("test", "pytest")],
+        "other":   [],
+    }
+    for sname, scmd in _script_defaults.get(proj_type, []):
+        if Confirm.ask(f"  [dim]Add default script[/] [cyan]{sname}[/][dim]: {scmd or '…'}[/]?",
+                       console=console, default=True):
+            cmd = _ask(f"  command for '{sname}'", default=scmd) if not scmd else scmd
+            if cmd:
+                scripts[sname] = cmd
+    while True:
+        sname = _ask("  script name", default="")
+        if not sname:
+            break
+        scmd = _ask(f"  command for '{sname}'", default="", required=True)
+        scripts[sname] = scmd
+
+    # ── Toolstack ────────────────────────────────────────────────────────
+    console.print()
+    console.print("  [bold cyan]toolstack[/]  [dim](comma-separated tools/frameworks, e.g. Python, Docker, PostgreSQL)[/]")
+    console.print(f"  [dim]known: {', '.join(KNOWN_TOOLS[:16])}…[/]")
+    toolstack_raw = _ask("  tools", default=language if language else "")
+    toolstack = [t.strip() for t in toolstack_raw.split(",") if t.strip()]
+
     console.print()
     console.print("[dim]─────────────────────────────────[/]")
     console.print(f"  [bold]name[/]  {name}   [bold]type[/]  {proj_type}   [bold]lang[/]  {language or '—'}")
     console.print(f"  [bold]path[/]  {dir_path}")
+    if scripts:
+        console.print(f"  [bold]scripts[/]  " +
+                      "  ".join(f"[cyan]{k}[/]" for k in scripts))
+    if toolstack:
+        console.print(f"  [bold]stack[/]  {', '.join(toolstack)}")
     console.print("[dim]─────────────────────────────────[/]\n")
 
     if not Confirm.ask("  Write project.json?", console=console, default=True):
@@ -121,12 +159,16 @@ def init(
     mgr  = _mgr()
     proj = Project(name=name, description=description, path=str(dir_path),
                    project_type=proj_type, language=language, version=version,
-                   author=author, repo_url=repo_url, tags=tags, notes=notes)
+                   author=author, repo_url=repo_url, tags=tags, notes=notes,
+                   scripts=scripts, toolstack=toolstack)
     ctx = {"name": proj.name, "path": proj.path}
     hooks.fire("before_init", ctx)
     pf_path = mgr.init(proj)
     hooks.fire("after_init", ctx)
     _ok(f"Written  →  {pf_path}")
+    if scripts:
+        _info(f"Scripts: " + "  ".join(f"[cyan]{k}[/]" for k in scripts))
+        _info(f"Run scripts with:  [cyan]shevam {name} run <script>[/]")
     _info(f"Run  [cyan]shevam add {directory}[/]  to register in the database.")
 
 
@@ -194,9 +236,16 @@ def show(name: str = typer.Argument(...)) -> None:
         f"[bold]lang[/]  {p.language or '—'}   [bold]ver[/]  {p.version}   [bold]author[/]  {p.author or '—'}",
         f"[bold]path[/]  {p.path or '—'}", f"[bold]repo[/]  {p.repo_url or '—'}",
         f"[bold]tags[/]  {', '.join(p.tags) if p.tags else '—'}",
-        f"[bold]notes[/] {p.notes or '—'}", "",
-        f"[dim]created {p.created_at}   updated {p.updated_at}[/]",
+        f"[bold]notes[/] {p.notes or '—'}",
     ]
+    if p.toolstack:
+        lines.append(f"[bold]stack[/] {', '.join(p.toolstack)}")
+    if p.scripts:
+        lines.append("")
+        lines.append("[bold]scripts[/]")
+        for sname, scmd in p.scripts.items():
+            lines.append(f"  [cyan]{sname:<14}[/]  {scmd}")
+    lines += ["", f"[dim]created {p.created_at}   updated {p.updated_at}[/]"]
     console.print(Panel("\n".join(lines), title=f"◈ {p.name}", border_style="cyan"))
 
 
@@ -294,6 +343,243 @@ def recent(limit: int = typer.Option(8, "-n")) -> None:
                   Text(r.get("status", "—"), style=sc.get(r.get("status", ""), "white")),
                   r.get("language") or "—",
                   (r.get("accessed_at") or "")[:16].replace("T", " "))
+    console.print(t)
+
+
+# ── Scripts / run ──────────────────────────────────────────────────────────────
+
+@app.command()
+def run(
+    name:        str           = typer.Argument(..., help="Project name"),
+    script_name: str           = typer.Argument(..., help="Script name to run"),
+    args:        Optional[list[str]] = typer.Argument(None, help="Extra arguments to pass to the script"),
+    dry_run:     bool          = typer.Option(False, "--dry-run", "-n",
+                                              help="Print command without running"),
+    cwd_override: Optional[str] = typer.Option(None, "--cwd",
+                                               help="Override working directory"),
+) -> None:
+    """
+    Run a named script defined in project.json.
+
+    Example: [cyan]shevam run myapp start --port 8080[/]
+    """
+    import subprocess
+    try:
+        p = _mgr().get(name)
+    except ProjectNotFoundError as e:
+        _err(str(e)); raise typer.Exit(1)
+
+    if not p.scripts:
+        _err(f"'{name}' has no scripts. Use [cyan]shevam script add {name} <name> <cmd>[/]")
+        raise typer.Exit(1)
+
+    if script_name not in p.scripts:
+        _err(f"Script '{script_name}' not found in '{name}'.")
+        console.print(f"  Available: " + "  ".join(f"[cyan]{s}[/]" for s in p.scripts))
+        raise typer.Exit(1)
+
+    command = p.scripts[script_name]
+    if args:
+        command += " " + " ".join(args)
+    cwd     = cwd_override or p.path or None
+
+    console.print(f"  [bold cyan]▶ {name}[/] [dim]·[/] [cyan]{script_name}[/]")
+    console.print(f"  [dim]{command}[/]")
+    if cwd:
+        console.print(f"  [dim]cwd: {cwd}[/]")
+    console.print()
+
+    if dry_run:
+        _info("Dry run — command not executed.")
+        return
+
+    try:
+        result = subprocess.run(
+            command, shell=True, cwd=cwd or None,
+        )
+        if result.returncode != 0:
+            _err(f"Script '{script_name}' exited with code {result.returncode}")
+            raise typer.Exit(result.returncode)
+    except FileNotFoundError as e:
+        _err(f"Could not run script: {e}"); raise typer.Exit(1)
+
+
+# ── Script management ──────────────────────────────────────────────────────────
+
+script_app = typer.Typer(name="script", help="Manage project scripts")
+app.add_typer(script_app)
+
+
+@script_app.command("list")
+def script_list(name: str = typer.Argument(..., help="Project name")) -> None:
+    """List all scripts for a project."""
+    try:
+        p = _mgr().get(name)
+    except ProjectNotFoundError as e:
+        _err(str(e)); raise typer.Exit(1)
+    if not p.scripts:
+        console.print(f"[dim]'{name}' has no scripts.[/]"); return
+    t = Table(title=f"[bold cyan]scripts · {name}[/]",
+              border_style="cyan", header_style="bold cyan")
+    t.add_column("NAME", style="cyan"); t.add_column("COMMAND")
+    for sname, scmd in p.scripts.items():
+        t.add_row(sname, scmd)
+    console.print(t)
+
+
+@script_app.command("add")
+def script_add(
+    name:        str = typer.Argument(..., help="Project name"),
+    script_name: str = typer.Argument(..., help="Script name"),
+    command:     str = typer.Argument(..., help="Shell command to run"),
+) -> None:
+    """Add or update a script in a project."""
+    mgr = _mgr()
+    try:
+        p = mgr.get(name)
+    except ProjectNotFoundError as e:
+        _err(str(e)); raise typer.Exit(1)
+    scripts = dict(p.scripts or {})
+    scripts[script_name] = command
+    mgr.update(name, {"scripts": scripts})
+    _ok(f"Script '{script_name}' set for '{name}'.")
+    _info(f"Run with:  [cyan]shevam run {name} {script_name}[/]")
+
+
+@script_app.command("remove")
+def script_remove(
+    name:        str  = typer.Argument(..., help="Project name"),
+    script_name: str  = typer.Argument(..., help="Script name"),
+    force:       bool = typer.Option(False, "-f"),
+) -> None:
+    """Remove a script from a project."""
+    mgr = _mgr()
+    try:
+        p = mgr.get(name)
+    except ProjectNotFoundError as e:
+        _err(str(e)); raise typer.Exit(1)
+    if script_name not in (p.scripts or {}):
+        _err(f"Script '{script_name}' not found."); raise typer.Exit(1)
+    if not force:
+        if not Confirm.ask(f"  Remove script '{script_name}' from '{name}'?",
+                           console=console, default=False):
+            console.print("[dim]Aborted.[/]"); raise typer.Exit()
+    scripts = dict(p.scripts)
+    del scripts[script_name]
+    mgr.update(name, {"scripts": scripts})
+    _ok(f"Script '{script_name}' removed from '{name}'.")
+
+
+@script_app.command("run")
+def script_run_alias(
+    name:        str = typer.Argument(..., help="Project name"),
+    script_name: str = typer.Argument(..., help="Script name"),
+    args:        Optional[list[str]] = typer.Argument(None, help="Extra arguments to pass"),
+) -> None:
+    """Alias for [cyan]shevam run <project> <script>[/]."""
+    import subprocess
+    try:
+        p = _mgr().get(name)
+    except ProjectNotFoundError as e:
+        _err(str(e)); raise typer.Exit(1)
+    if script_name not in (p.scripts or {}):
+        _err(f"Script '{script_name}' not found."); raise typer.Exit(1)
+    command = p.scripts[script_name]
+    if args:
+        command += " " + " ".join(args)
+    console.print(f"  [bold cyan]▶ {name}[/] [dim]·[/] [cyan]{script_name}[/]  [dim]{command}[/]\n")
+    result = subprocess.run(command, shell=True, cwd=p.path or None)
+    if result.returncode != 0:
+        raise typer.Exit(result.returncode)
+
+
+# ── Toolstack management ───────────────────────────────────────────────────────
+
+stack_app = typer.Typer(name="stack", help="Manage project toolstack")
+app.add_typer(stack_app)
+
+
+@stack_app.command("show")
+def stack_show(name: str = typer.Argument(...)) -> None:
+    """Show toolstack for a project."""
+    try:
+        p = _mgr().get(name)
+    except ProjectNotFoundError as e:
+        _err(str(e)); raise typer.Exit(1)
+    if not p.toolstack:
+        console.print(f"[dim]'{name}' has no toolstack defined.[/]"); return
+    console.print(Panel(
+        "  " + "  ".join(f"[cyan]{t}[/]" for t in p.toolstack),
+        title=f"◈ toolstack · {name}", border_style="cyan",
+    ))
+
+
+@stack_app.command("set")
+def stack_set(
+    name:      str       = typer.Argument(..., help="Project name"),
+    tools:     list[str] = typer.Argument(..., help="Tool names"),
+) -> None:
+    """Set (replace) toolstack for a project."""
+    mgr = _mgr()
+    try:
+        mgr.get(name)
+    except ProjectNotFoundError as e:
+        _err(str(e)); raise typer.Exit(1)
+    mgr.update(name, {"toolstack": list(tools)})
+    _ok(f"Toolstack updated for '{name}'.")
+
+
+@stack_app.command("add")
+def stack_add(
+    name:  str       = typer.Argument(..., help="Project name"),
+    tools: list[str] = typer.Argument(..., help="Tools to add"),
+) -> None:
+    """Add tools to project toolstack."""
+    mgr = _mgr()
+    try:
+        p = mgr.get(name)
+    except ProjectNotFoundError as e:
+        _err(str(e)); raise typer.Exit(1)
+    existing = list(p.toolstack or [])
+    added = []
+    for t in tools:
+        if t not in existing:
+            existing.append(t); added.append(t)
+    mgr.update(name, {"toolstack": existing})
+    _ok(f"Added: {', '.join(added) if added else 'none (already present)'}")
+
+
+@stack_app.command("compare")
+def stack_compare(
+    names: list[str] = typer.Argument(..., help="Two or more project names"),
+) -> None:
+    """Compare toolstacks across multiple projects."""
+    mgr = _mgr()
+    projects = []
+    for n in names:
+        try:
+            projects.append(mgr.get(n))
+        except ProjectNotFoundError as e:
+            _err(str(e)); raise typer.Exit(1)
+
+    # Gather all unique tools
+    all_tools: set[str] = set()
+    for p in projects:
+        all_tools.update(p.toolstack or [])
+    if not all_tools:
+        console.print("[dim]No toolstack data found.[/]"); return
+
+    t = Table(title="[bold cyan]toolstack comparison[/]",
+              border_style="cyan", header_style="bold cyan")
+    t.add_column("TOOL", style="cyan")
+    for p in projects:
+        t.add_column(p.name, justify="center")
+
+    for tool in sorted(all_tools):
+        row = [tool]
+        for p in projects:
+            row.append("[green]✔[/]" if tool in (p.toolstack or []) else "[dim]—[/]")
+        t.add_row(*row)
     console.print(t)
 
 

@@ -67,9 +67,9 @@ class GitInfoPlugin(ShevamPlugin):
             DEFAULT_CSS = "GitBadgeWidget { height: auto; min-height: 2; padding: 0 1; background: #020a05; }"
 
             def on_mount(self) -> None:
-                self._render()
+                self.refresh_badges()
 
-            def _render(self) -> None:
+            def refresh_badges(self) -> None:
                 try:
                     from shevam.db import Database
                     from shevam.plugins_builtin.git_info.git_core import repo_status

@@ -21,7 +21,7 @@ from .manager import (
     ProjectManager, ProjectExistsError,
     ProjectNotFoundError, ProjectFileNotFoundError,
 )
-from .models import Project, PROJECT_STATUSES, PROJECT_TYPES
+from .models import Project, PROJECT_STATUSES, PROJECT_TYPES, KNOWN_TOOLS
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Base CSS
@@ -85,7 +85,7 @@ Footer .footer--key { color: #00ff88; background: #030d07; }
 .stat-value { color: #00ff88; text-style: bold; }
 .stat-label { color: #1a5030; }
 #recent-title { color: #1a5030; padding: 1 2 0 2; height: 2; }
-#recent-table { margin: 0 2; height: 1fr; }
+#recent-table { margin: 0 2; height: auto; min-height: 8; }
 #dash-plugin-widgets { height: auto; padding: 0 2 1 2; }
 .plugin-widget-wrap {
     border: solid #0a3020; margin-bottom: 1;
@@ -133,21 +133,14 @@ ConfirmModal Horizontal { height: auto; align: center middle; }
 ConfirmModal Button { margin: 0 1; }
 
 /* Form modal — scrollable */
-ProjectFormScreen {
-    align: center middle;
-    background: rgba(2,4,8,0.88);
-}
 ProjectFormScreen > Vertical {
-    width: 72; height: 88%;
+    width: 72; height: 90%;
     border: solid #00ff88; background: #020a05;
-    layout: vertical;
 }
 .form-scroll {
     height: 1fr;
     padding: 0 2 1 2;
     overflow-y: auto;
-    scrollbar-color: #0a3020 #020408;
-    scrollbar-size: 1 1;
 }
 .form-title {
     color: #00ff88; text-style: bold;
@@ -160,7 +153,7 @@ Input:focus { border: solid #00ff88; color: #00ff88; }
 Select { background: #030d07; border: solid #0a3020; color: #a0ffb0; }
 Select:focus { border: solid #00ff88; }
 .btn-row {
-    margin-top: 0; align: right middle; height: 3;
+    height: 3; align: right middle;
     padding: 0 2; border-top: solid #0a3020;
 }
 .btn-row Button { margin-left: 1; }
@@ -238,7 +231,7 @@ class AddFromDirScreen(ModalScreen[str | None]):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Project Form Modal — with scrollable body
+# Project Form Modal — with scrollable body, scripts, toolstack
 # ─────────────────────────────────────────────────────────────────────────────
 
 class ProjectFormScreen(ModalScreen[dict | None]):
@@ -249,9 +242,16 @@ class ProjectFormScreen(ModalScreen[dict | None]):
     def compose(self) -> ComposeResult:
         p = self.project
         title = "◈  EDIT PROJECT" if p else "◈  NEW PROJECT"
+
+        # Pre-build scripts string: "name:cmd, name2:cmd2"
+        scripts_val = ""
+        if p and p.scripts:
+            scripts_val = "  |  ".join(f"{k}: {v}" for k, v in p.scripts.items())
+
+        toolstack_val = ", ".join(p.toolstack) if p and p.toolstack else ""
+
         with Vertical():
             yield Label(title, classes="form-title")
-            # ── scrollable body ──
             with ScrollableContainer(classes="form-scroll"):
                 yield Label("NAME *", classes="field-label")
                 yield Input(value=p.name if p else "", placeholder="my-project",
@@ -290,30 +290,57 @@ class ProjectFormScreen(ModalScreen[dict | None]):
                             placeholder="https://github.com/…", id="f_repo")
 
                 yield Label("TAGS  (comma-separated)", classes="field-label")
-                yield Input(value=", ".join(p.tags) if p else "",
+                yield Input(value=", ".join(p.tags) if p and p.tags else "",
                             placeholder="cli, tools, python", id="f_tags")
+
+                yield Label("TOOLSTACK  (comma-separated tools/frameworks)", classes="field-label")
+                yield Input(value=toolstack_val,
+                            placeholder=f"e.g. {', '.join(KNOWN_TOOLS[:5])}…",
+                            id="f_toolstack")
+
+                yield Label(
+                    "SCRIPTS  (name: command  |  name2: command2)",
+                    classes="field-label",
+                )
+                yield Input(value=scripts_val,
+                            placeholder="start: python main.py  |  test: pytest",
+                            id="f_scripts")
 
                 yield Label("NOTES", classes="field-label")
                 yield Input(value=p.notes if p else "",
                             placeholder="Extra notes", id="f_notes")
 
-            # ── sticky footer ──
             with Horizontal(classes="btn-row"):
                 yield Button("[ SAVE ]",   id="btn_save",   classes="primary-btn")
                 yield Button("[ CANCEL ]", id="btn_cancel", classes="cancel-btn")
+
+    def _parse_scripts(self, raw: str) -> dict[str, str]:
+        """Parse 'name: cmd  |  name2: cmd2' into a dict."""
+        result = {}
+        for part in raw.split("|"):
+            part = part.strip()
+            if ":" in part:
+                k, _, v = part.partition(":")
+                k = k.strip(); v = v.strip()
+                if k:
+                    result[k] = v
+        return result
 
     def _collect(self) -> dict:
         def v(id_: str) -> str:
             return self.query_one(f"#{id_}", Input).value.strip()
         def s(id_: str) -> str:
             return str(self.query_one(f"#{id_}", Select).value)
-        tags = [t.strip() for t in v("f_tags").split(",") if t.strip()]
+        tags      = [t.strip() for t in v("f_tags").split(",")      if t.strip()]
+        toolstack = [t.strip() for t in v("f_toolstack").split(",") if t.strip()]
+        scripts   = self._parse_scripts(v("f_scripts"))
         return {
             "name": v("f_name"), "description": v("f_desc"),
             "path": v("f_path"), "project_type": s("f_type"),
             "status": s("f_status"), "language": v("f_lang"),
             "version": v("f_ver"), "author": v("f_author"),
             "repo_url": v("f_repo"), "tags": tags,
+            "toolstack": toolstack, "scripts": scripts,
             "notes": v("f_notes"),
         }
 
@@ -392,10 +419,10 @@ class LogView(Vertical):
         padding: 0 1; align: left middle;
     }
     #log-toolbar Button {
-        height: 2; background: #030d07; border: solid #0a3020;
-        color: #2a8050; margin-right: 1;
+        height: 3; background: #030d07; border: solid #0a3020;
+        color: #40c070; margin-right: 1; width: auto; min-width: 12;
     }
-    #log-toolbar Button:hover { color: #00ff88; border: solid #00ff88; }
+    #log-toolbar Button:hover { color: #00ff88; border: solid #00ff88; background: #041a0c; }
     #log-toolbar .log-danger:hover { color: #ff4040; border: solid #ff4040; }
     #log-table { height: 1fr; margin: 0; }
     #log-detail {
@@ -560,7 +587,7 @@ class ShevamApp(App):
             with ContentSwitcher(initial="view-dash", id="content"):
 
                 # ── Dashboard ──────────────────────────────────────────
-                with Vertical(id="view-dash"):
+                with ScrollableContainer(id="view-dash"):
                     with Horizontal(id="dash-header"):
                         with Vertical():
                             yield Static("", id="dash-greeting")
@@ -715,8 +742,14 @@ class ShevamApp(App):
             f"[#1a5030]PATH[/]  {p.path or '—'}",
             f"[#1a5030]REPO[/]  {p.repo_url or '—'}",
             f"[#1a5030]TAGS[/]  {', '.join(p.tags) if p.tags else '—'}",
-            f"[dim]created {p.created_at}   updated {p.updated_at}[/]",
+            f"[#1a5030]STACK[/] {', '.join(p.toolstack) if p.toolstack else '—'}",
         ]
+        if p.scripts:
+            lines.append("")
+            lines.append("[#1a5030]SCRIPTS[/]")
+            for sname, scmd in p.scripts.items():
+                lines.append(f"  [#00ff88]{sname:<14}[/]  [dim]{scmd}[/]")
+        lines.append(f"\n[dim]created {p.created_at}   updated {p.updated_at}[/]")
         self.query_one("#detail-text", Static).update("\n".join(lines))
 
     # ── View switching ────────────────────────────────────────────────────
