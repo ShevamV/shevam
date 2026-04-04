@@ -117,37 +117,43 @@ def cmd_overview() -> None:
     console.print(t)
 
 # ── init ──────────────────────────────────────────────────────────────────────
-@cli_app.command("init")
-def cmd_init(target: str = typer.Argument(".", help="Project name or path")) -> None:
+@cli_app.command("init", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
+def cmd_init(
+    ctx: typer.Context,
+    target: str = typer.Argument(".", help="Project name or path"),
+) -> None:
     """git init."""
-    ok, msg = git_init(_resolve(target))
+    ok, msg = git_init(_resolve(target), extra_args=ctx.args)
     (_ok if ok else _err)(msg)
     if not ok: raise typer.Exit(1)
 
 # ── add / unstage ─────────────────────────────────────────────────────────────
-@cli_app.command("add")
+@cli_app.command("add", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def cmd_add(
+    ctx: typer.Context,
     target: str       = typer.Argument(".", help="Project name or path"),
     files:  list[str] = typer.Argument(None),
 ) -> None:
     """Stage files (default: all)."""
-    ok, msg = git_stage(_resolve(target), list(files) if files else None)
+    ok, msg = git_stage(_resolve(target), list(files) if files else None, extra_args=ctx.args)
     (_ok if ok else _err)(msg)
     if not ok: raise typer.Exit(1)
 
-@cli_app.command("unstage")
+@cli_app.command("unstage", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def cmd_unstage(
+    ctx: typer.Context,
     target: str       = typer.Argument(".", help="Project name or path"),
     files:  list[str] = typer.Argument(None),
 ) -> None:
     """Unstage files."""
-    ok, msg = git_unstage(_resolve(target), list(files) if files else None)
+    ok, msg = git_unstage(_resolve(target), list(files) if files else None, extra_args=ctx.args)
     (_ok if ok else _err)(msg)
     if not ok: raise typer.Exit(1)
 
 # ── commit ────────────────────────────────────────────────────────────────────
-@cli_app.command("commit")
+@cli_app.command("commit", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def cmd_commit(
+    ctx: typer.Context,
     target:  str           = typer.Argument(".", help="Project name or path"),
     message: Optional[str] = typer.Option(None, "-m", "--message"),
     author:  Optional[str] = typer.Option(None, "-a", "--author"),
@@ -168,7 +174,8 @@ def cmd_commit(
             console.print()
         message = Prompt.ask("  [dim]commit message[/]", console=console)
         if not message: _err("Message required."); raise typer.Exit(1)
-    ok, msg = git_commit(path, message, author or "", email or "")
+    
+    ok, msg = git_commit(path, message, author or "", email or "", extra_args=ctx.args)
     (_ok if ok else _err)(msg)
     if not ok: raise typer.Exit(1)
 
@@ -195,8 +202,9 @@ def cmd_log(
     console.print(t)
 
 # ── branch ────────────────────────────────────────────────────────────────────
-@cli_app.command("branch")
+@cli_app.command("branch", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def cmd_branch(
+    ctx: typer.Context,
     target:   str           = typer.Argument(".", help="Project name or path"),
     create:   Optional[str] = typer.Option(None, "-c","--create"),
     switch:   Optional[str] = typer.Option(None, "-s","--switch"),
@@ -206,13 +214,13 @@ def cmd_branch(
     """List, create, switch, or merge branches."""
     path = _resolve(target)
     if create:
-        ok, msg = git_branch_create(path, create, from_ref)
+        ok, msg = git_branch_create(path, create, from_ref, extra_args=ctx.args)
         (_ok if ok else _err)(msg); return
     if switch:
-        ok, msg = git_checkout(path, switch)
+        ok, msg = git_checkout(path, switch, extra_args=ctx.args)
         (_ok if ok else _err)(msg); return
     if merge_br:
-        ok, msg = git_merge(path, merge_br)
+        ok, msg = git_merge(path, merge_br, extra_args=ctx.args)
         (_ok if ok else _err)(msg); return
     branches = list_branches(path)
     if not branches: console.print("[dim]no branches[/]"); return
@@ -247,8 +255,9 @@ def cmd_diff(target: str = typer.Argument(".", help="Project name or path")) -> 
     console.print(t)
 
 # ── stash ─────────────────────────────────────────────────────────────────────
-@cli_app.command("stash")
+@cli_app.command("stash", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def cmd_stash(
+    ctx: typer.Context,
     target:  str           = typer.Argument(".", help="Project name or path"),
     pop:     bool          = typer.Option(False,"--pop"),
     message: Optional[str] = typer.Option(None,"-m"),
@@ -261,13 +270,14 @@ def cmd_stash(
         if not stashes: console.print("[dim]no stashes[/]"); return
         for s in stashes: console.print(f"  [cyan]{s}[/]")
         return
-    ok, msg = git_stash_pop(path) if pop else git_stash(path, message or "")
+    ok, msg = git_stash_pop(path, extra_args=ctx.args) if pop else git_stash(path, message or "", extra_args=ctx.args)
     (_ok if ok else _err)(msg)
     if not ok: raise typer.Exit(1)
 
 # ── tag ───────────────────────────────────────────────────────────────────────
-@cli_app.command("tag")
+@cli_app.command("tag", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def cmd_tag(
+    ctx: typer.Context,
     target:  str           = typer.Argument(".", help="Project name or path"),
     name:    Optional[str] = typer.Option(None,"-n","--name"),
     message: Optional[str] = typer.Option(None,"-m","--message"),
@@ -280,24 +290,26 @@ def cmd_tag(
         if not tags: console.print("[dim]no tags[/]"); return
         for t in tags: console.print(f"  [yellow]◷[/]  {t}")
         return
-    ok, msg = git_tag_create(path, name, message or "")
+    ok, msg = git_tag_create(path, name, message or "", extra_args=ctx.args)
     (_ok if ok else _err)(msg)
     if not ok: raise typer.Exit(1)
 
 # ── revert ────────────────────────────────────────────────────────────────────
-@cli_app.command("revert")
+@cli_app.command("revert", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def cmd_revert(
+    ctx: typer.Context,
     target: str = typer.Argument(".", help="Project name or path"),
     commit: str = typer.Argument(...),
 ) -> None:
     """Revert a commit (creates revert commit)."""
-    ok, msg = git_revert(_resolve(target), commit)
+    ok, msg = git_revert(_resolve(target), commit, extra_args=ctx.args)
     (_ok if ok else _err)(msg)
     if not ok: raise typer.Exit(1)
 
 # ── reset ─────────────────────────────────────────────────────────────────────
-@cli_app.command("reset")
+@cli_app.command("reset", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def cmd_reset(
+    ctx: typer.Context,
     target: str  = typer.Argument(".", help="Project name or path"),
     ref:    str  = typer.Argument(...),
     mode:   str  = typer.Option("mixed","-m","--mode"),
@@ -308,13 +320,14 @@ def cmd_reset(
         if not Confirm.ask(f"  [red]Hard reset to {ref}? Discards all changes.[/]",
                            console=console, default=False):
             console.print("[dim]Aborted.[/]"); raise typer.Exit()
-    ok, msg = git_reset(_resolve(target), ref, mode)
+    ok, msg = git_reset(_resolve(target), ref, mode, extra_args=ctx.args)
     (_ok if ok else _err)(msg)
     if not ok: raise typer.Exit(1)
 
 # ── discard ───────────────────────────────────────────────────────────────────
-@cli_app.command("discard")
+@cli_app.command("discard", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def cmd_discard(
+    ctx: typer.Context,
     target: str       = typer.Argument(".", help="Project name or path"),
     files:  list[str] = typer.Argument(None),
     force:  bool      = typer.Option(False,"-f","--force"),
@@ -324,13 +337,14 @@ def cmd_discard(
         what = ", ".join(files) if files else "ALL changes"
         if not Confirm.ask(f"  [red]Discard {what}?[/]", console=console, default=False):
             console.print("[dim]Aborted.[/]"); raise typer.Exit()
-    ok, msg = git_discard(_resolve(target), list(files) if files else None)
+    ok, msg = git_discard(_resolve(target), list(files) if files else None, extra_args=ctx.args)
     (_ok if ok else _err)(msg)
     if not ok: raise typer.Exit(1)
 
 # ── remote ────────────────────────────────────────────────────────────────────
-@cli_app.command("remote")
+@cli_app.command("remote", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def cmd_remote(
+    ctx: typer.Context,
     target: str           = typer.Argument(".", help="Project name or path"),
     add:    Optional[str] = typer.Option(None,"--add", help="remote_name:url"),
 ) -> None:
@@ -339,6 +353,7 @@ def cmd_remote(
     if add:
         if ":" not in add: _err("Use --add name:url"); raise typer.Exit(1)
         name, url = add.split(":", 1)
+        # Note: git_remote_add currently doesn't take extra_args, but we add Typer settings for consistency
         ok, msg = git_remote_add(path, name, url)
         (_ok if ok else _err)(msg); return
     st = repo_status(path)
@@ -348,34 +363,37 @@ def cmd_remote(
         console.print("[dim]no remotes[/]")
 
 # ── fetch / pull / push ───────────────────────────────────────────────────────
-@cli_app.command("fetch")
+@cli_app.command("fetch", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def cmd_fetch(
+    ctx: typer.Context,
     target: str           = typer.Argument(".", help="Project name or path"),
     remote: Optional[str] = typer.Argument(None),
 ) -> None:
     """Fetch from remote(s)."""
-    ok, msg = git_fetch(_resolve(target), remote or "")
+    ok, msg = git_fetch(_resolve(target), remote or "", extra_args=ctx.args)
     (_ok if ok else _err)(msg)
 
-@cli_app.command("pull")
+@cli_app.command("pull", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def cmd_pull(
+    ctx: typer.Context,
     target: str           = typer.Argument(".", help="Project name or path"),
     remote: Optional[str] = typer.Argument(None),
     branch: Optional[str] = typer.Argument(None),
 ) -> None:
     """Pull from remote."""
-    ok, msg = git_pull(_resolve(target), remote or "", branch or "")
+    ok, msg = git_pull(_resolve(target), remote or "", branch or "", extra_args=ctx.args)
     (_ok if ok else _err)(msg)
 
-@cli_app.command("push")
+@cli_app.command("push", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def cmd_push(
+    ctx: typer.Context,
     target:       str           = typer.Argument(".", help="Project name or path"),
     remote:       str           = typer.Argument("origin"),
     branch:       Optional[str] = typer.Argument(None),
     set_upstream: bool          = typer.Option(False,"-u","--set-upstream"),
 ) -> None:
     """Push to remote."""
-    ok, msg = git_push(_resolve(target), remote, branch or "", set_upstream)
+    ok, msg = git_push(_resolve(target), remote, branch or "", set_upstream, extra_args=ctx.args)
     (_ok if ok else _err)(msg)
 
 
@@ -513,22 +531,25 @@ def cmd_summary(
 
 
 # ── cherry-pick ────────────────────────────────────────────────────────────────
-@cli_app.command("cherry-pick")
+@cli_app.command("cherry-pick", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def cmd_cherry_pick(
+    ctx: typer.Context,
     target: str = typer.Argument(".", help="Project name or path"),
     commit: str = typer.Argument(..., help="Commit hash to cherry-pick"),
 ) -> None:
     """Cherry-pick a commit into current branch."""
     from .git_core import _run
     path = _resolve(target)
-    ok, out = _run("cherry-pick", commit, cwd=path)
+    args = ["cherry-pick", commit] + ctx.args
+    ok, out = _run(*args, cwd=path)
     (_ok if ok else _err)(out or f"Cherry-picked {commit[:7]}")
     if not ok: raise typer.Exit(1)
 
 
 # ── whoami ─────────────────────────────────────────────────────────────────────
-@cli_app.command("whoami")
+@cli_app.command("whoami", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def cmd_whoami(
+    ctx: typer.Context,
     target: str = typer.Argument(".", help="Project name or path"),
 ) -> None:
     """Show git user.name and user.email for this repo."""
@@ -544,8 +565,9 @@ def cmd_whoami(
 
 
 # ── clean ──────────────────────────────────────────────────────────────────────
-@cli_app.command("clean")
+@cli_app.command("clean", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def cmd_clean(
+    ctx: typer.Context,
     target: str  = typer.Argument(".", help="Project name or path"),
     dry_run: bool = typer.Option(False, "-n", "--dry-run"),
     force:   bool = typer.Option(False, "-f", "--force"),
@@ -554,7 +576,8 @@ def cmd_clean(
     from .git_core import _run
     path = _resolve(target)
     if dry_run:
-        ok, out = _run("clean", "-nd", cwd=path)
+        args = ["clean", "-nd"] + ctx.args
+        ok, out = _run(*args, cwd=path)
         console.print(out or "[dim]nothing to clean[/]"); return
     if not force:
         st = repo_status(path)
@@ -564,22 +587,25 @@ def cmd_clean(
         for fc in st.untracked: console.print(f"  [#ff8040]?[/] {fc.path}")
         if not Confirm.ask("  [red]Remove all untracked?[/]", console=console, default=False):
             console.print("[dim]Aborted.[/]"); raise typer.Exit()
-    ok, out = _run("clean", "-fd", cwd=path)
+    args = ["clean", "-fd"] + ctx.args
+    ok, out = _run(*args, cwd=path)
     (_ok if ok else _err)(out or "Cleaned")
     if not ok: raise typer.Exit(1)
 
 
 # ── show (show a single commit) ────────────────────────────────────────────────
-@cli_app.command("show")
+@cli_app.command("show", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def cmd_show(
+    ctx: typer.Context,
     target: str = typer.Argument(".", help="Project name or path"),
     ref:    str = typer.Argument("HEAD", help="Commit ref to show"),
 ) -> None:
     """Show details of a specific commit."""
     from .git_core import _run
     path = _resolve(target)
+    args = ["show", "--stat", "--format=fuller", ref] + ctx.args
     ok, out = _run(
-        "show", "--stat", "--format=fuller", ref,
+        *args,
         cwd=path, timeout=10,
     )
     if not ok:

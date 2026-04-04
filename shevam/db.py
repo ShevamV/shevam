@@ -143,6 +143,16 @@ class Database:
     def project_exists(self, name: str) -> bool:
         return name in self._load_db()
 
+    def find_by_path(self, path: str) -> dict | None:
+        """Find a project record by its absolute filesystem path."""
+        path_obj = Path(path).resolve()
+        for name, data in self._load_db().items():
+            if data.get("path") and Path(data["path"]).resolve() == path_obj:
+                entry = dict(data)
+                entry["name"] = name
+                return entry
+        return None
+
     # ── Recent access log ───────────────────────────────────────────────────
     def _touch_recent(self, name: str, record: dict) -> None:
         recent = self._load_recent()

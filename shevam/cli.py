@@ -11,6 +11,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
+import os
+import subprocess
 import typer
 from rich.console import Console
 from rich.panel import Panel
@@ -168,7 +170,7 @@ def init(
     _ok(f"Written  →  {pf_path}")
     if scripts:
         _info(f"Scripts: " + "  ".join(f"[cyan]{k}[/]" for k in scripts))
-        _info(f"Run scripts with:  [cyan]shevam {name} run <script>[/]")
+        _info(f"Run scripts with:  [cyan]shevam run {name} <script>[/]")
     _info(f"Run  [cyan]shevam add {directory}[/]  to register in the database.")
 
 
@@ -247,6 +249,61 @@ def show(name: str = typer.Argument(...)) -> None:
             lines.append(f"  [cyan]{sname:<14}[/]  {scmd}")
     lines += ["", f"[dim]created {p.created_at}   updated {p.updated_at}[/]"]
     console.print(Panel("\n".join(lines), title=f"◈ {p.name}", border_style="cyan"))
+
+
+@app.command()
+def wd(
+    name: Optional[str] = typer.Argument(None, help="Project name (defaults to current dir)"),
+) -> None:
+    """Open project directory in file explorer."""
+    try:
+        path = _mgr().resolve_path(name) if name else os.getcwd()
+        if name and _mgr().exists(name):
+            path = _mgr().get(name).path or path
+        
+        path = os.path.abspath(path)
+        if not os.path.isdir(path):
+            _err(f"Path does not exist: {path}"); raise typer.Exit(1)
+
+        _info(f"Opening explorer: {path}")
+        if os.name == "nt":
+            os.startfile(path)
+        elif os.name == "posix":
+            subprocess.Popen(["xdg-open", path])
+        else:
+            subprocess.Popen(["open", path])
+    except Exception as e:
+        _err(f"Error: {e}"); raise typer.Exit(1)
+
+
+@app.command()
+def term(
+    name: Optional[str] = typer.Argument(None, help="Project name (defaults to current dir)"),
+) -> None:
+    """Open a new terminal in project directory."""
+    try:
+        path = _mgr().resolve_path(name) if name else os.getcwd()
+        if name and _mgr().exists(name):
+            path = _mgr().get(name).path or path
+            
+        path = os.path.abspath(path)
+        if not os.path.isdir(path):
+            _err(f"Path does not exist: {path}"); raise typer.Exit(1)
+
+        _info(f"Opening terminal: {path}")
+        if os.name == "nt":
+            subprocess.Popen(["cmd", "/c", "start", "cmd"], cwd=path)
+        elif os.name == "posix":
+            # Try common terminals
+            for term_bin in ["gnome-terminal", "konsole", "xfce4-terminal", "xterm"]:
+                if subprocess.run(["which", term_bin], capture_output=True).returncode == 0:
+                    subprocess.Popen([term_bin], cwd=path)
+                    return
+            _err("No supported terminal found (gnome-terminal, konsole, etc.)")
+        else:
+            subprocess.Popen(["open", "-a", "Terminal", path])
+    except Exception as e:
+        _err(f"Error: {e}"); raise typer.Exit(1)
 
 
 @app.command()
@@ -348,8 +405,9 @@ def recent(limit: int = typer.Option(8, "-n")) -> None:
 
 # ── Scripts / run ──────────────────────────────────────────────────────────────
 
-@app.command()
+@app.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def run(
+    ctx: typer.Context,
     name:        str           = typer.Argument(..., help="Project name"),
     script_name: str           = typer.Argument(..., help="Script name to run"),
     args:        Optional[list[str]] = typer.Argument(None, help="Extra arguments to pass to the script"),
@@ -379,8 +437,12 @@ def run(
         raise typer.Exit(1)
 
     command = p.scripts[script_name]
-    if args:
-        command += " " + " ".join(args)
+    
+    # Combine positional args and unknown options (extra_args)
+    all_args = (args or []) + ctx.args
+    if all_args:
+        command += " " + " ".join(all_args)
+    
     cwd     = cwd_override or p.path or None
 
     console.print(f"  [bold cyan]▶ {name}[/] [dim]·[/] [cyan]{script_name}[/]")
@@ -470,8 +532,9 @@ def script_remove(
     _ok(f"Script '{script_name}' removed from '{name}'.")
 
 
-@script_app.command("run")
+@script_app.command("run", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def script_run_alias(
+    ctx: typer.Context,
     name:        str = typer.Argument(..., help="Project name"),
     script_name: str = typer.Argument(..., help="Script name"),
     args:        Optional[list[str]] = typer.Argument(None, help="Extra arguments to pass"),
@@ -484,9 +547,14 @@ def script_run_alias(
         _err(str(e)); raise typer.Exit(1)
     if script_name not in (p.scripts or {}):
         _err(f"Script '{script_name}' not found."); raise typer.Exit(1)
+    
     command = p.scripts[script_name]
-    if args:
-        command += " " + " ".join(args)
+    
+    # Combine positional args and unknown options (extra_args)
+    all_args = (args or []) + ctx.args
+    if all_args:
+        command += " " + " ".join(all_args)
+    
     console.print(f"  [bold cyan]▶ {name}[/] [dim]·[/] [cyan]{script_name}[/]  [dim]{command}[/]\n")
     result = subprocess.run(command, shell=True, cwd=p.path or None)
     if result.returncode != 0:

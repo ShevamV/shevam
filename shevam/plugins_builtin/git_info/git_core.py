@@ -376,15 +376,19 @@ def unstaged_diff_stat(path: str) -> list[DiffEntry]:
 
 # ── Git operations ────────────────────────────────────────────────────────────
 
-def git_init(path: str) -> tuple[bool, str]:
-    ok, out = _run("init", cwd=path)
+def git_init(path: str, extra_args: list[str] | None = None) -> tuple[bool, str]:
+    args = ["init"]
+    if extra_args: args += extra_args
+    ok, out = _run(*args, cwd=path)
     if not ok:
         _log_err(f"git init failed in {path}", detail=out)
     return ok, out or f"Initialised git repo in {path}"
 
 
-def git_stage(path: str, files: list[str] | None = None) -> tuple[bool, str]:
+def git_stage(path: str, files: list[str] | None = None,
+              extra_args: list[str] | None = None) -> tuple[bool, str]:
     args = ["add"] + (files if files else ["-A"])
+    if extra_args: args += extra_args
     ok, out = _run(*args, cwd=path)
     if not ok:
         _log_err(f"git add failed in {path}", detail=out)
@@ -393,12 +397,15 @@ def git_stage(path: str, files: list[str] | None = None) -> tuple[bool, str]:
     return True, f"Staged: {n}"
 
 
-def git_unstage(path: str, files: list[str] | None = None) -> tuple[bool, str]:
+def git_unstage(path: str, files: list[str] | None = None,
+                extra_args: list[str] | None = None) -> tuple[bool, str]:
     args = ["restore", "--staged"] + (files if files else ["."])
+    if extra_args: args += extra_args
     ok, out = _run(*args, cwd=path)
     if not ok:
         # Fallback for older git
         args2 = ["reset", "HEAD"] + (files if files else ["."])
+        if extra_args: args2 += extra_args
         ok, out = _run(*args2, cwd=path)
     if not ok:
         _log_err(f"git unstage failed in {path}", detail=out)
@@ -407,7 +414,8 @@ def git_unstage(path: str, files: list[str] | None = None) -> tuple[bool, str]:
 
 
 def git_commit(path: str, message: str,
-               author_name: str = "", author_email: str = "") -> tuple[bool, str]:
+               author_name: str = "", author_email: str = "",
+               extra_args: list[str] | None = None) -> tuple[bool, str]:
     env_extra = {}
     if author_name:
         env_extra["GIT_AUTHOR_NAME"]     = author_name
@@ -418,9 +426,14 @@ def git_commit(path: str, message: str,
 
     import os, subprocess
     env = {**os.environ, **env_extra}
+    
+    cmd_args = [GIT, "commit", "-m", message]
+    if extra_args:
+        cmd_args += extra_args
+        
     try:
         result = subprocess.run(
-            [GIT, "commit", "-m", message],
+            cmd_args,
             cwd=path, capture_output=True, text=True,
             timeout=15, env=env,
         )
@@ -436,43 +449,55 @@ def git_commit(path: str, message: str,
 
 
 def git_branch_create(path: str, name: str,
-                      from_ref: str = "HEAD") -> tuple[bool, str]:
-    ok, out = _run("checkout", "-b", name, from_ref, cwd=path)
+                      from_ref: str = "HEAD",
+                      extra_args: list[str] | None = None) -> tuple[bool, str]:
+    args = ["checkout", "-b", name, from_ref]
+    if extra_args: args += extra_args
+    ok, out = _run(*args, cwd=path)
     if not ok:
         _log_err(f"git checkout -b failed in {path}", detail=out)
     return ok, out or f"Created and switched to '{name}'"
 
 
-def git_checkout(path: str, branch: str) -> tuple[bool, str]:
-    ok, out = _run("checkout", branch, cwd=path)
+def git_checkout(path: str, branch: str,
+                 extra_args: list[str] | None = None) -> tuple[bool, str]:
+    args = ["checkout", branch]
+    if extra_args: args += extra_args
+    ok, out = _run(*args, cwd=path)
     if not ok:
         _log_err(f"git checkout '{branch}' failed in {path}", detail=out)
     return ok, out or f"Switched to '{branch}'"
 
 
-def git_merge(path: str, branch: str, no_ff: bool = False) -> tuple[bool, str]:
+def git_merge(path: str, branch: str, no_ff: bool = False,
+              extra_args: list[str] | None = None) -> tuple[bool, str]:
     args = ["merge"]
     if no_ff:
         args.append("--no-ff")
     args.append(branch)
+    if extra_args: args += extra_args
     ok, out = _run(*args, cwd=path)
     if not ok:
         _log_err(f"git merge '{branch}' failed in {path}", detail=out)
     return ok, out
 
 
-def git_stash(path: str, message: str = "") -> tuple[bool, str]:
+def git_stash(path: str, message: str = "",
+              extra_args: list[str] | None = None) -> tuple[bool, str]:
     args = ["stash", "push"]
     if message:
         args += ["-m", message]
+    if extra_args: args += extra_args
     ok, out = _run(*args, cwd=path)
     if not ok:
         _log_err(f"git stash failed in {path}", detail=out)
     return ok, out or "Stashed"
 
 
-def git_stash_pop(path: str) -> tuple[bool, str]:
-    ok, out = _run("stash", "pop", cwd=path)
+def git_stash_pop(path: str, extra_args: list[str] | None = None) -> tuple[bool, str]:
+    args = ["stash", "pop"]
+    if extra_args: args += extra_args
+    ok, out = _run(*args, cwd=path)
     if not ok:
         _log_err(f"git stash pop failed in {path}", detail=out)
     return ok, out or "Stash popped"
@@ -483,11 +508,14 @@ def git_stash_list(path: str) -> list[str]:
     return [l for l in out.splitlines() if l] if ok else []
 
 
-def git_tag_create(path: str, name: str, message: str = "") -> tuple[bool, str]:
+def git_tag_create(path: str, name: str, message: str = "",
+                   extra_args: list[str] | None = None) -> tuple[bool, str]:
     if message:
-        ok, out = _run("tag", "-a", name, "-m", message, cwd=path)
+        args = ["tag", "-a", name, "-m", message]
     else:
-        ok, out = _run("tag", name, cwd=path)
+        args = ["tag", name]
+    if extra_args: args += extra_args
+    ok, out = _run(*args, cwd=path)
     if not ok:
         _log_err(f"git tag '{name}' failed in {path}", detail=out)
     return ok, out or f"Tag '{name}' created"
@@ -498,26 +526,35 @@ def git_tag_list(path: str) -> list[str]:
     return [t for t in out.splitlines() if t] if ok else []
 
 
-def git_revert(path: str, commit_hash: str) -> tuple[bool, str]:
-    ok, out = _run("revert", "--no-edit", commit_hash, cwd=path)
+def git_revert(path: str, commit_hash: str,
+               extra_args: list[str] | None = None) -> tuple[bool, str]:
+    args = ["revert", "--no-edit", commit_hash]
+    if extra_args: args += extra_args
+    ok, out = _run(*args, cwd=path)
     if not ok:
         _log_err(f"git revert '{commit_hash}' failed in {path}", detail=out)
     return ok, out or f"Reverted {commit_hash[:7]}"
 
 
-def git_reset(path: str, ref: str, mode: str = "mixed") -> tuple[bool, str]:
-    ok, out = _run("reset", f"--{mode}", ref, cwd=path)
+def git_reset(path: str, ref: str, mode: str = "mixed",
+              extra_args: list[str] | None = None) -> tuple[bool, str]:
+    args = ["reset", f"--{mode}", ref]
+    if extra_args: args += extra_args
+    ok, out = _run(*args, cwd=path)
     if not ok:
         _log_err(f"git reset --{mode} '{ref}' failed in {path}", detail=out)
     return ok, out or f"Reset to {ref} ({mode})"
 
 
-def git_discard(path: str, files: list[str] | None = None) -> tuple[bool, str]:
+def git_discard(path: str, files: list[str] | None = None,
+                extra_args: list[str] | None = None) -> tuple[bool, str]:
     """Discard working tree changes. Use restore (git >=2.23) then checkout fallback."""
     args = ["restore"] + (files if files else ["."])
+    if extra_args: args += extra_args
     ok, out = _run(*args, cwd=path)
     if not ok:
         args2 = ["checkout", "--"] + (files if files else ["."])
+        if extra_args: args2 += extra_args
         ok, out = _run(*args2, cwd=path)
     if not ok:
         _log_err(f"git discard failed in {path}", detail=out)
@@ -532,20 +569,24 @@ def git_remote_add(path: str, name: str, url: str) -> tuple[bool, str]:
     return ok, out or f"Remote '{name}' added"
 
 
-def git_fetch(path: str, remote: str = "") -> tuple[bool, str]:
+def git_fetch(path: str, remote: str = "",
+              extra_args: list[str] | None = None) -> tuple[bool, str]:
     args = ["fetch", "--prune"] + ([remote] if remote else ["--all"])
+    if extra_args: args += extra_args
     ok, out = _run(*args, cwd=path, timeout=30)
     if not ok:
         _log_err(f"git fetch failed in {path}", detail=out)
     return ok, out or "Fetched"
 
 
-def git_pull(path: str, remote: str = "", branch: str = "") -> tuple[bool, str]:
+def git_pull(path: str, remote: str = "", branch: str = "",
+             extra_args: list[str] | None = None) -> tuple[bool, str]:
     args = ["pull"]
     if remote:
         args.append(remote)
     if branch:
         args.append(branch)
+    if extra_args: args += extra_args
     ok, out = _run(*args, cwd=path, timeout=60)
     if not ok:
         _log_err(f"git pull failed in {path}", detail=out)
@@ -553,7 +594,8 @@ def git_pull(path: str, remote: str = "", branch: str = "") -> tuple[bool, str]:
 
 
 def git_push(path: str, remote: str = "origin",
-             branch: str = "", set_upstream: bool = False) -> tuple[bool, str]:
+             branch: str = "", set_upstream: bool = False,
+             extra_args: list[str] | None = None) -> tuple[bool, str]:
     args = ["push"]
     if set_upstream:
         args += ["-u", remote, branch or "HEAD"]
@@ -561,6 +603,7 @@ def git_push(path: str, remote: str = "origin",
         args.append(remote)
         if branch:
             args.append(branch)
+    if extra_args: args += extra_args
     ok, out = _run(*args, cwd=path, timeout=60)
     if not ok:
         _log_err(f"git push failed in {path}", detail=out)

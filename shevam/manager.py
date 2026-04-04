@@ -133,3 +133,31 @@ class ProjectManager:
     # ── Helpers ─────────────────────────────────────────────────────────────
     def exists(self, name: str) -> bool:
         return self.db.project_exists(name)
+
+    def get_project_for_dir(self, directory: str | Path | None = None) -> Project | None:
+        """
+        Walk up from `directory` until we find a `project.json` that matches
+        a registered project.
+        """
+        curr = Path(directory or Path.cwd()).resolve()
+        while True:
+            # check for project.json first
+            pf = ProjectFile(curr)
+            if pf.exists():
+                data = pf.read()
+                if data and data.get("name"):
+                    name = data["name"]
+                    if self.db.project_exists(name):
+                        return self.get(name)
+            
+            # then check if this exact path is registered in db
+            p_data = self.db.find_by_path(str(curr))
+            if p_data:
+                return self.get(p_data["name"])
+
+            # parent
+            parent = curr.parent
+            if parent == curr:
+                break
+            curr = parent
+        return None
