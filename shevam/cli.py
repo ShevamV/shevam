@@ -13,6 +13,7 @@ from typing import Optional
 
 import os
 import subprocess
+import shlex
 import typer
 from rich.console import Console
 from rich.panel import Panel
@@ -38,6 +39,28 @@ def _mgr() -> ProjectManager:
 def _err(msg: str)  -> None: err_console.print(f"✗  {msg}")
 def _ok(msg: str)   -> None: console.print(f"[bold green]✔[/]  {msg}")
 def _info(msg: str) -> None: console.print(f"[dim cyan]  {msg}[/]")
+
+def _resolve_and_quote_args(all_args: list[str]) -> str:
+    """
+    Resolves relative paths in arguments based on current working directory
+    and returns a shell-quoted string of all arguments.
+    """
+    processed = []
+    for arg in all_args:
+        # Resolve if it doesn't start with - and is not absolute
+        if not arg.startswith("-") and not os.path.isabs(arg):
+            # Resolve if it exists in CWD OR looks like a path (contains . or / or \)
+            # but skip if it looks like a version number and doesn't exist.
+            if os.path.exists(arg) or "." in arg or "/" in arg or "\\" in arg:
+                is_version = not os.path.exists(arg) and all(c.isdigit() or c == "." for c in arg)
+                if not is_version:
+                    arg = os.path.abspath(arg)
+        processed.append(arg)
+    
+    if os.name == "nt":
+        return subprocess.list2cmdline(processed)
+    else:
+        return " ".join(shlex.quote(a) for a in processed)
 
 def _ask(prompt: str, default: str = "", required: bool = False) -> str:
     sfx = " [red]*[/]" if required else (f" [[dim]{default}[/]]" if default else "")
@@ -441,7 +464,7 @@ def run(
     # Combine positional args and unknown options (extra_args)
     all_args = (args or []) + ctx.args
     if all_args:
-        command += " " + " ".join(all_args)
+        command += " " + _resolve_and_quote_args(all_args)
     
     cwd     = cwd_override or p.path or None
 
@@ -553,7 +576,7 @@ def script_run_alias(
     # Combine positional args and unknown options (extra_args)
     all_args = (args or []) + ctx.args
     if all_args:
-        command += " " + " ".join(all_args)
+        command += " " + _resolve_and_quote_args(all_args)
     
     console.print(f"  [bold cyan]▶ {name}[/] [dim]·[/] [cyan]{script_name}[/]  [dim]{command}[/]\n")
     result = subprocess.run(command, shell=True, cwd=p.path or None)

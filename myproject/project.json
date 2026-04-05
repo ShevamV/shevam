@@ -1,0 +1,1 @@
+{"name": "myproject", "description": "test project", "path": "E:\\D2L SHEVAM DRIVE\\shevam_drive\\Shevam_Current_Working\\Python\\NOT COMPLETED\\shevam\\shevam\\myproject", "scripts": {"check": "python -c \"import os; print('CWD:', os.getcwd()); import sys; print('Args:', sys.argv[1:])\""}}
