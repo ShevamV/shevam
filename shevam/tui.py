@@ -102,11 +102,17 @@ Footer .footer--key { color: #00ff88; background: #030d07; }
     border-bottom: solid #041a0c; padding: 0 1; align: left middle;
 }
 #projects-toolbar Button {
-    height: 2; background: #030d07; border: solid #0a3020;
+    height: 1; background: #030d07; border: solid #0a3020;
     color: #2a8050; margin-right: 1;
 }
 #projects-toolbar Button:hover { color: #00ff88; border: solid #00ff88; }
 #projects-toolbar .btn-danger:hover { color: #ff4040; border: solid #ff4040; }
+#projects-search {
+    width: 24; height: 1; margin-left: 1;
+    border: none; background: #030d07;
+    color: #00ff88;
+}
+#projects-search:focus { border: solid #00ff88; }
 #projects-table { margin: 0; height: 1fr; }
 #detail-pane {
     height: 10; background: #030d07;
@@ -622,6 +628,7 @@ class ShevamApp(App):
                         yield Button("✎ EDIT",     id="tb_edit")
                         yield Button("✕ REMOVE",   id="tb_remove", classes="btn-danger")
                         yield Button("⟳ REFRESH",  id="tb_refresh")
+                        yield Input(placeholder="SEARCH...", id="projects-search")
                     yield DataTable(id="projects-table", cursor_type="row")
                     yield ScrollableContainer(
                         Static("select a project ·", id="detail-text"),
@@ -705,11 +712,16 @@ class ShevamApp(App):
             )
 
     # ── Projects ──────────────────────────────────────────────────────────
-    def _load_projects(self) -> None:
+    def _load_projects(self, query: str = "") -> None:
         dt: DataTable = self.query_one("#projects-table", DataTable)
         dt.clear()
         sc = {"active": "#00ff88", "paused": "#ffcc00", "archived": "#2a8050", "completed": "#00ccff"}
-        projects = self.manager.list_all()
+        
+        if query:
+            projects = self.manager.search(query)
+        else:
+            projects = self.manager.list_all()
+
         self._project_rows: list[str] = []
         for p in projects:
             c = sc.get(p.status, "#4a9060")
@@ -722,7 +734,14 @@ class ShevamApp(App):
                 (p.path or "—")[-28:],
                 (p.updated_at or "")[:10],
             )
-        self._status(f"{len(projects)} projects in registry")
+        msg = f"{len(projects)} projects"
+        if query:
+            msg += f" matching '{query}'"
+        self._status(msg)
+
+    @on(Input.Changed, "#projects-search")
+    def on_projects_search_changed(self, event: Input.Changed) -> None:
+        self._load_projects(event.value)
 
     def _status(self, msg: str) -> None:
         self.query_one("#statusbar", Static).update(f"  ◈  {msg}")
@@ -795,7 +814,12 @@ class ShevamApp(App):
 
     def action_refresh(self) -> None:
         self._load_dashboard()
-        self._load_projects()
+        query = ""
+        try:
+            query = self.query_one("#projects-search", Input).value
+        except Exception:
+            pass
+        self._load_projects(query)
 
     # ── Row selection ─────────────────────────────────────────────────────
     @on(DataTable.RowHighlighted, "#projects-table")
@@ -850,7 +874,10 @@ class ShevamApp(App):
     @on(Button.Pressed, "#tb_remove")
     def tb_remove(self)  -> None: self.action_remove_project()
     @on(Button.Pressed, "#tb_refresh")
-    def tb_refresh(self) -> None: self._load_projects(); self._load_dashboard()
+    def tb_refresh(self) -> None:
+        query = self.query_one("#projects-search", Input).value
+        self._load_projects(query)
+        self._load_dashboard()
 
     # ── Project actions ───────────────────────────────────────────────────
     def action_add_project(self) -> None:

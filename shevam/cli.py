@@ -248,6 +248,36 @@ def list_projects(
 
 
 @app.command()
+def search(
+    query: str = typer.Argument(..., help="Query to search for in name, description, tags, toolstacks, etc."),
+) -> None:
+    """Search for projects in the database."""
+    mgr      = _mgr()
+    projects = mgr.search(query)
+    
+    if not projects:
+        console.print(f"[dim]No projects found matching '[cyan]{query}[/]'.[/]"); return
+
+    t = Table(title=f"[bold cyan]shevam search[/]  ·  '[cyan]{query}[/]'  ·  {len(projects)} result(s)",
+              border_style="cyan", header_style="bold cyan", show_lines=False)
+    t.add_column("NAME", style="bold"); t.add_column("TYPE", style="cyan")
+    t.add_column("STATUS"); t.add_column("LANG", style="dim")
+    t.add_column("TAGS", style="dim", max_width=32)
+    t.add_column("PATH", style="dim", max_width=32)
+
+    sc = {"active": "green", "paused": "yellow", "archived": "dim", "completed": "cyan"}
+    for p in projects:
+        t.add_row(
+            p.name, p.project_type, 
+            Text(p.status, style=sc.get(p.status, "white")),
+            p.language or "—",
+            ", ".join(p.tags) if p.tags else "—",
+            p.path or "—"
+        )
+    console.print(t)
+
+
+@app.command()
 def show(name: str = typer.Argument(...)) -> None:
     """Show full details for a single project."""
     try:

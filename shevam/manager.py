@@ -107,6 +107,21 @@ class ProjectManager:
             result.append(p)
         return result
 
+    def search(self, query: str) -> list[Project]:
+        """Search projects by name, tags, notes, description, language and toolstacks."""
+        query = query.lower()
+        projects = self.list_all()
+        results = []
+        for p in projects:
+            if (query in p.name.lower() or
+                query in (p.description or "").lower() or
+                query in (p.language or "").lower() or
+                query in (p.notes or "").lower() or
+                any(query in t.lower() for t in p.tags) or
+                any(query in ts.lower() for ts in p.toolstack)):
+                results.append(p)
+        return results
+
     def get_recent(self, limit: int = 8) -> list[dict]:
         return self.db.get_recent(limit)
 
